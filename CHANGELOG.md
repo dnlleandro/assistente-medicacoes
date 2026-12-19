@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 — 19/12/2026
+
+- Código-fonte único da tela publicado em `tela/`: instalar e
+  atualizar é copiar o fonte da versão, não reconstruir de texto.
+  Rodapé mostra versão e código de conferência do fonte.
+- Papel na instalação: quem cuida ou quem toma, parâmetro único do
+  mesmo código; selo de papel só na tela de quem cuida.
+
 ## 1.2.6 — 19/12/2026
 
 - Planilha e pastas criadas sem girassol no nome.

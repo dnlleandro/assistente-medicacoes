@@ -132,3 +132,19 @@ Ligar por último, uma a uma, dizendo o que cada uma faz e quando:
 3. Resumo final em linguagem simples: o que ficou ligado, o que ficou
    desligado, quem recebe o quê, como pausar, como desfazer, e qual é a
    primeira entrada real a conferir juntos.
+
+## Papel: quem cuida / quem toma (1.3.0)
+
+A instalação pergunta: "Você é quem cuida ou quem toma a medicação?"
+
+- **Quem cuida**: acompanha outra pessoa. Selo discreto de papel na
+  tela inicial ("Medicações de <nome> · quem cuida"), Estoque com
+  registrar compra e corrigir saldo, dono das rotinas por padrão.
+- **Quem toma**: a tela é dela, sem selo. Estoque somente leitura,
+  cadastra receitas e exames, confirma doses, pausa lembretes,
+  registro na tela pendente de conferência na conversa.
+
+Papel é parâmetro único de configuração do mesmo código-fonte, nunca
+duas telas. Fica registrado na Config e aparece na verificação de
+atualização. Reinstalar usando planilha existente preserva dados,
+escolhas e dono das rotinas; só a tela e o papel são refeitos.

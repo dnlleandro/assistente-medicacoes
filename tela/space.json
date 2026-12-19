@@ -1,0 +1,8 @@
+{
+  "description": "Assistente de medicações: blocos do dia, estoque, receitas, exames e lista médica, lendo a planilha Google compartilhada. Papel (quem cuida / quem toma) definido na configuração.",
+  "entry": "client/dist/index.html",
+  "name": "Medicações",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "PREENCHER_SLUG_DO_SPACE"
+}

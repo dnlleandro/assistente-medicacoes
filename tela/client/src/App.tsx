@@ -1,0 +1,5201 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
+import { PdfViewer } from "@hatch/space-sdk/pdf";
+import { createRoot } from "react-dom/client";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { api, type ApiResponse } from "./api";
+import type { Actions } from "../../server/src/actions";
+import { CONFIG_PUBLICA } from "../../server/src/config-publica";
+
+const FIELDS = actionFields<typeof Actions>();
+
+type Dados = ApiResponse<typeof api, "obterDados">;
+type Snapshot = NonNullable<Dados["dados"]>;
+type Infusao = Dados["infusao"];
+type Exame = Dados["exames"][number];
+type Medicacao = Snapshot["medicacoes"][number];
+type Aba = "hoje" | "estoque" | "receitas" | "exames" | "lista";
+
+// Papel, versão, código de conferência do fonte, título e nomes vêm da
+// configuração da instalação (server/src/config-publica.ts) — este é o
+// código-fonte de referência único dos dois lados (quem cuida e quem
+// toma); só a configuração muda entre instalações.
+const PAPEL = CONFIG_PUBLICA.papel;
+const QUEM_CUIDA = PAPEL === "quem-cuida";
+const FUSO = CONFIG_PUBLICA.fuso;
+const DIAS_SEMANA = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+
+function numeroPt(valor: string): number | null {
+  const limpo = valor.trim().replace(/\./g, "").replace(",", ".");
+  if (!limpo) return null;
+  const n = Number(limpo);
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatarNumero(n: number): string {
+  return n.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+}
+
+// "Hoje" e relógio no fuso da instalação, não no do aparelho.
+function agoraSP(): { data: Date; minutos: number; diaSemana: number; rotuloData: string } {
+  const partes = new Intl.DateTimeFormat("en-CA", {
+    timeZone: FUSO,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    weekday: "short",
+  }).formatToParts(new Date());
+  const p = (t: string) => partes.find((x) => x.type === t)?.value ?? "";
+  const data = new Date(Number(p("year")), Number(p("month")) - 1, Number(p("day")));
+  const mapa: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const rotuloData = new Intl.DateTimeFormat("pt-BR", {
+    timeZone: FUSO,
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  }).format(new Date());
+  return {
+    data,
+    minutos: Number(p("hour")) * 60 + Number(p("minute")),
+    diaSemana: mapa[p("weekday")] ?? data.getDay(),
+    rotuloData,
+  };
+}
+
+function parseDataBR(valor: string): Date | null {
+  const m = valor.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (!m) return null;
+  return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+}
+
+function diasEntre(de: Date, ate: Date): number {
+  return Math.round((ate.getTime() - de.getTime()) / 86400000);
+}
+
+interface Bloco {
+  horario: string;
+  minutos: number;
+  itens: Medicacao[];
+}
+
+function montarBlocos(meds: Medicacao[]): Bloco[] {
+  const mapa = new Map<string, Medicacao[]>();
+  for (const med of meds) {
+    if (med.status.toLowerCase() !== "ativo") continue;
+    if (!med.frequencia.toLowerCase().startsWith("di")) continue;
+    for (const h of med.horarios.split(",")) {
+      const horario = h.trim();
+      if (!/^\d{1,2}:\d{2}$/.test(horario)) continue;
+      const lista = mapa.get(horario) ?? [];
+      lista.push(med);
+      mapa.set(horario, lista);
+    }
+  }
+  return [...mapa.entries()]
+    .map(([horario, itens]) => {
+      const [h = 0, m = 0] = horario.split(":").map(Number);
+      return { horario, minutos: h * 60 + m, itens };
+    })
+    .sort((a, b) => a.minutos - b.minutos);
+}
+
+interface Semanal {
+  med: Medicacao;
+  diaSemana: number;
+  horario: string;
+  minutos: number;
+}
+
+function montarSemanais(meds: Medicacao[]): Semanal[] {
+  const resultado: Semanal[] = [];
+  for (const med of meds) {
+    if (med.status.toLowerCase() !== "ativo") continue;
+    if (!med.frequencia.toLowerCase().startsWith("sem")) continue;
+    const texto = med.horarios.toLowerCase();
+    const dia = DIAS_SEMANA.findIndex((d) => texto.includes(d) || texto.includes(d.replace("ç", "c")));
+    const hora = texto.match(/(\d{1,2}):(\d{2})/);
+    if (dia < 0 || !hora) continue;
+    resultado.push({
+      med,
+      diaSemana: dia,
+      horario: `${hora[1]?.padStart(2, "0")}:${hora[2]}`,
+      minutos: Number(hora[1]) * 60 + Number(hora[2]),
+    });
+  }
+  return resultado;
+}
+
+function descricaoDose(med: Medicacao): string {
+  const partes: string[] = [];
+  if (med.dose) partes.push(med.dose);
+  if (med.cpPorDose) partes.push(`${med.cpPorDose} cp`);
+  return partes.join(" · ");
+}
+
+// Nome com a dose cadastrada (ex.: "Medicamento 150 mg"); sem dose, só o nome.
+function nomeComDose(medicamento: string, dose: string | undefined): string {
+  const limpa = dose?.trim() ?? "";
+  if (!limpa) return medicamento;
+  return `${medicamento} ${/^[\d.,]+$/.test(limpa) ? `${limpa} mg` : limpa}`;
+}
+
+type Receita = Snapshot["receitas"][number];
+type TipoReceita = "impressa" | "digital";
+
+// Impressa: receita que o médico prescreve no consultório — levar o papel na hora da compra.
+// Digital: médico envia pelo sistema Memed ou CRM — arquivo na pasta de receitas do Drive,
+// para visualizar/baixar aqui. Receita antiga sem tipo registrado: as
+// lançadas até 19/12/2026 são impressas; se tiver arquivo, é digital.
+function tipoDaReceita(receita: Receita): TipoReceita {
+  const tipo = receita.tipo
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  if (tipo.includes("digital")) return "digital";
+  if (tipo.includes("impress") || tipo.includes("papel")) return "impressa";
+  return receita.foto.trim().startsWith("http") ? "digital" : "impressa";
+}
+
+// Linha placeholder de controlado ainda sem receita lançada (sem emissão nem
+// vencimento): não tem registro, então não ganha selo de tipo — nem o
+// "impressa · levar na compra", que só faz sentido com receita registrada.
+function receitaRegistrada(receita: Receita): boolean {
+  return Boolean(receita.dataEmissao.trim() || receita.venceEm.trim());
+}
+
+function linkArquivoReceita(receita: Receita): string | null {
+  const foto = receita.foto.trim();
+  return foto.startsWith("http") ? foto : null;
+}
+
+// Link de download direto do Drive, derivado do id do arquivo no link
+// guardado na planilha (webViewLink). Sem id reconhecível, baixa pelo
+// próprio link.
+function linkDownloadDrive(link: string): string {
+  const id =
+    link.match(/drive\.google\.com\/file\/d\/([\w-]+)/)?.[1] ??
+    link.match(/[?&]id=([\w-]+)/)?.[1];
+  return id ? `https://drive.google.com/uc?export=download&id=${id}` : link;
+}
+
+function SeloTipoReceita({ receita }: { receita: Receita }) {
+  if (!receitaRegistrada(receita)) return null;
+  const tipo = tipoDaReceita(receita);
+  const temArquivo = linkArquivoReceita(receita) !== null;
+  return tipo === "impressa" ? (
+    <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
+      🖨️ impressa · levar na compra
+    </span>
+  ) : (
+    <span className="rounded-full bg-[#dbeafe] px-2 py-0.5 text-xs font-bold text-[#1e40af]">
+      📱 digital{temArquivo ? " · arquivo no Drive" : " · sem arquivo"}
+    </span>
+  );
+}
+
+
+// Medicamento SUS — retirar no SUS (colunas K-N da aba Medicações): o processo dura
+// alguns meses (padrão 6) e a receita entregue pode ser mensal (uma por
+// mês) ou semestral (uma receita vale o processo inteiro; o aviso de
+// renovação aparece no mês em que o processo vence, para levar a nova
+// receita no mês seguinte).
+function ehSus(med: Medicacao | undefined): boolean {
+  return med?.sus.trim().toLowerCase() === "sim";
+}
+
+function processoSusMeses(med: Medicacao | undefined): number {
+  const n = med ? numeroPt(med.processoSusMeses) : null;
+  return n !== null && n > 0 ? n : 6;
+}
+
+function receitaSusTipo(med: Medicacao | undefined): "mensal" | "semestral" {
+  return med?.receitaSus.trim().toLowerCase().startsWith("mens")
+    ? "mensal"
+    : "semestral";
+}
+
+// "01/2027" → primeiro dia do mês; também aceita dd/mm/aaaa.
+function parseMesAno(valor: string): Date | null {
+  const texto = valor.trim();
+  const mesAno = texto.match(/^(\d{2})\/(\d{4})$/);
+  if (mesAno) return new Date(Number(mesAno[2]), Number(mesAno[1]) - 1, 1);
+  const completa = parseDataBR(texto);
+  return completa
+    ? new Date(completa.getFullYear(), completa.getMonth(), 1)
+    : null;
+}
+
+function rotuloMesAno(data: Date): string {
+  return new Intl.DateTimeFormat("pt-BR", { month: "short", year: "numeric" })
+    .format(data)
+    .replace(".", "");
+}
+
+function somarMeses(data: Date, meses: number): Date {
+  return new Date(data.getFullYear(), data.getMonth() + meses, 1);
+}
+
+// Mês em que o processo SUS atual vence: o cadastrado, ou emissão da
+// receita registrada mais recente + meses do processo.
+function processoSusVence(
+  med: Medicacao,
+  receitas: Receita[],
+): Date | null {
+  const cadastrado = parseMesAno(med.processoSusVenceEm);
+  if (cadastrado) return cadastrado;
+  const emissoes = receitas
+    .filter(
+      (r) =>
+        r.medicamento.trim().toLowerCase() ===
+          med.medicamento.trim().toLowerCase() &&
+        r.status.toLowerCase() !== "encerrada" &&
+        receitaRegistrada(r),
+    )
+    .map((r) => parseDataBR(r.dataEmissao))
+    .filter((d): d is Date => d !== null)
+    .sort((a, b) => b.getTime() - a.getTime());
+  const ultima = emissoes[0];
+  return ultima ? somarMeses(ultima, processoSusMeses(med)) : null;
+}
+
+function SeloSus({ med }: { med: Medicacao | undefined }) {
+  if (!ehSus(med)) return null;
+  return (
+    <span className="rounded-full bg-[#dcfce7] px-2 py-0.5 text-xs font-bold text-[#166534]">
+      🏥 SUS · receita {receitaSusTipo(med)}
+    </span>
+  );
+}
+
+const VERSICULOS: { texto: string; referencia: string }[] = [
+  { texto: "Não temas, porque eu sou contigo; não te assombres, porque eu sou o teu Deus; eu te fortaleço, e te ajudo, e te sustento com a destra da minha justiça.", referencia: "Isaías 41:10" },
+  { texto: "Deus é o nosso refúgio e fortaleza, socorro bem presente na angústia.", referencia: "Salmos 46:1" },
+  { texto: "A minha graça te basta, porque o meu poder se aperfeiçoa na fraqueza.", referencia: "2 Coríntios 12:9" },
+  { texto: "Ainda que eu andasse pelo vale da sombra da morte, não temeria mal algum, porque tu estás comigo; a tua vara e o teu cajado me consolam.", referencia: "Salmos 23:4" },
+  { texto: "Sê forte e corajoso; não temas, nem te espantes, porque o Senhor, teu Deus, é contigo por onde quer que andares.", referencia: "Josué 1:9" },
+  { texto: "Elevo os meus olhos para os montes; de onde me virá o socorro? O meu socorro vem do Senhor, que fez o céu e a terra.", referencia: "Salmos 121:1-2" },
+  { texto: "Os que esperam no Senhor renovarão as suas forças, subirão com asas como águias; correrão, e não se cansarão; caminharão, e não se fatigarão.", referencia: "Isaías 40:31" },
+  { texto: "Posso todas as coisas naquele que me fortalece.", referencia: "Filipenses 4:13" },
+  { texto: "Perto está o Senhor dos que têm o coração quebrantado e salva os contritos de espírito.", referencia: "Salmos 34:18" },
+  { texto: "Vinde a mim, todos os que estais cansados e oprimidos, e eu vos aliviarei.", referencia: "Mateus 11:28" },
+];
+
+function versiculoDoDia(): { texto: string; referencia: string } {
+  const agora = agoraSP();
+  const inicioAno = new Date(agora.data.getFullYear(), 0, 0);
+  const diaDoAno = diasEntre(inicioAno, agora.data);
+  return VERSICULOS[diaDoAno % VERSICULOS.length] ?? VERSICULOS[0]!;
+}
+
+function BotaoVersiculo() {
+  const [aberto, setAberto] = useState(false);
+  const versiculo = versiculoDoDia();
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setAberto(true)}
+        aria-label="Abrir o versículo do dia"
+        className="rounded-full bg-white px-3.5 py-2 text-lg leading-none shadow-sm ring-1 ring-[var(--border)]"
+      >
+        <span aria-hidden="true">✝️</span>
+      </button>
+      {aberto && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Versículo do dia"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
+          onClick={() => setAberto(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-[var(--radius)] bg-white p-6 text-center shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-3xl" aria-hidden="true">✝️</p>
+            <p className="mt-3 text-lg leading-relaxed">“{versiculo.texto}”</p>
+            <p className="mt-3 font-bold text-[var(--accent-strong)]">{versiculo.referencia}</p>
+            <button
+              type="button"
+              onClick={() => setAberto(false)}
+              className="mt-5 rounded-full bg-[var(--accent)] px-6 py-2.5 font-bold text-[var(--on-accent)]"
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// A aba ativa fica guardada por alguns minutos: se a tela recarregar logo
+// depois de um registro (compra/receita), ela volta para a aba onde o
+// quem cuida estava, com a posição de rolagem — em vez de cair na Hoje.
+// Passado esse tempo, abrir o Space começa na Hoje, como sempre.
+const ABA_GUARDADA_CHAVE = "medicacoes-aba";
+const ABA_GUARDADA_MS = 15 * 60 * 1000;
+
+function abaGuardada(): { aba: Aba; scrollY: number; restaurada: boolean } {
+  try {
+    const bruto = window.localStorage.getItem(ABA_GUARDADA_CHAVE);
+    if (bruto) {
+      const salvo = JSON.parse(bruto) as {
+        aba?: string;
+        scrollY?: number;
+        ts?: number;
+      };
+      const abas: Aba[] = ["hoje", "estoque", "receitas", "exames", "lista"];
+      if (
+        salvo.aba &&
+        abas.includes(salvo.aba as Aba) &&
+        salvo.ts &&
+        Date.now() - salvo.ts < ABA_GUARDADA_MS
+      ) {
+        return {
+          aba: salvo.aba as Aba,
+          scrollY: salvo.scrollY ?? 0,
+          restaurada: salvo.aba !== "hoje",
+        };
+      }
+    }
+  } catch {
+    // armazenamento indisponível: começa na Hoje
+  }
+  return { aba: "hoje", scrollY: 0, restaurada: false };
+}
+
+function guardarAba(aba: Aba) {
+  try {
+    window.localStorage.setItem(
+      ABA_GUARDADA_CHAVE,
+      JSON.stringify({ aba, scrollY: window.scrollY, ts: Date.now() }),
+    );
+  } catch {
+    // sem armazenamento, a tela só não restaura a aba num recarregamento
+  }
+}
+
+export function App() {
+  const queryClient = useQueryClient();
+  const [inicial] = useState(abaGuardada);
+  const [aba, setAba] = useState<Aba>(inicial.aba);
+  const [sobreAberto, setSobreAberto] = useState(false);
+  const scrollRestaurado = useRef(false);
+
+  // Guarda aba + rolagem ao trocar de aba, ao rolar e de minuto em minuto
+  // (para o prazo de restauração contar do último uso, não da troca de aba).
+  useEffect(() => {
+    guardarAba(aba);
+    let pendente: number | undefined;
+    const aoRolar = () => {
+      window.clearTimeout(pendente);
+      pendente = window.setTimeout(() => guardarAba(aba), 200);
+    };
+    window.addEventListener("scroll", aoRolar, { passive: true });
+    const relogio = window.setInterval(() => guardarAba(aba), 60 * 1000);
+    return () => {
+      window.removeEventListener("scroll", aoRolar);
+      window.clearInterval(relogio);
+      window.clearTimeout(pendente);
+    };
+  }, [aba]);
+
+  // A tela não se atualiza sozinha: mostra o retrato de quando abriu e só
+  // troca quando quem cuida toca em Atualizar (ou registra compra/receita).
+  // Atualizações em segundo plano (cron, baixa da noite) ficam guardadas no
+  // servidor e só aparecem no próximo toque no botão. Enquanto uma ação
+  // dele está em andamento, `aguardando` mantém a tela acompanhando até o
+  // retrato novo chegar — inclusive o novo saldo depois de uma compra,
+  // para o aviso da tela Hoje sair sem ele precisar tocar em Atualizar.
+  const [exibido, setExibido] = useState<Dados | null>(null);
+  const [aguardando, setAguardando] = useState(false);
+  // Assinatura do que estava na tela quando o acompanhamento foi armado.
+  // Sem isso, o efeito desarmava com os dados antigos (antes da releitura
+  // chegar) e um registro sem operação pendente — cadastrar exame, salvar
+  // data da infusão — nunca aparecia na tela.
+  const aguardandoBase = useRef<string | null>(null);
+  const aguardandoDesde = useRef(0);
+  const assinatura = (x: Dados) =>
+    [
+      x.atualizadoEm ?? "",
+      x.status.running ? "1" : "0",
+      x.status.error ?? "",
+      x.operacoes.map((op) => `${op.id}:${op.status}`).join(","),
+      JSON.stringify(x.infusao),
+      JSON.stringify(x.exames),
+    ].join("|");
+  const armarAcompanhamento = () => {
+    aguardandoBase.current = exibido ? assinatura(exibido) : null;
+    aguardandoDesde.current = Date.now();
+    setAguardando(true);
+  };
+
+  const consulta = useQuery({
+    queryKey: ["dados"],
+    queryFn: () => api.obterDados({}),
+    // Só acompanha de perto enquanto uma atualização pedida por quem cuida
+    // (botão Atualizar ou registro de compra/receita) está em andamento.
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      const pendente = d?.operacoes.some((op) => op.status === "pendente");
+      return aguardando || d?.status.running || pendente ? 8000 : false;
+    },
+  });
+
+  useEffect(() => {
+    const d = consulta.data;
+    if (!d) return;
+    const pendente = d.operacoes.some((op) => op.status === "pendente");
+    if (exibido === null) {
+      setExibido(d);
+      // Se já havia algo em andamento ao abrir, acompanha até terminar
+      // para a tela não ficar presa em "Atualizando…"/"Registrando…".
+      if (d.status.running || pendente) setAguardando(true);
+      return;
+    }
+    // Operação pendente só nasce de um registro nesta tela.
+    if (!aguardando && !pendente) return;
+    // Só troca o que está na tela quando algo visível mudou (retrato novo,
+    // operação concluída/erro, exame cadastrado): as consultas de
+    // acompanhamento a cada 8s não redesenham a página à toa enquanto o
+    // registro anda. E só desarma depois que os dados novos chegam (a
+    // assinatura muda em relação à de quando armou) — ou após 30s, para
+    // não ficar acompanhando para sempre se nada mudar.
+    if (assinatura(d) !== assinatura(exibido)) setExibido(d);
+    const dadosNovosChegaram =
+      aguardandoBase.current === null ||
+      assinatura(d) !== aguardandoBase.current ||
+      Date.now() - aguardandoDesde.current > 30 * 1000;
+    if (!d.status.running && !pendente && dadosNovosChegaram) {
+      aguardandoBase.current = null;
+      setAguardando(false);
+    } else if (!aguardando) {
+      aguardandoBase.current = assinatura(exibido);
+      aguardandoDesde.current = Date.now();
+      setAguardando(true);
+    }
+  }, [consulta.data, exibido, aguardando]);
+
+  // Depois de um recarregamento, volta à posição onde quem cuida estava.
+  useEffect(() => {
+    if (!exibido?.dados || !inicial.restaurada || scrollRestaurado.current) return;
+    scrollRestaurado.current = true;
+    if (inicial.scrollY > 0) {
+      requestAnimationFrame(() => window.scrollTo(0, inicial.scrollY));
+    }
+  }, [exibido, inicial]);
+
+  const acompanharOperacao = () => {
+    armarAcompanhamento();
+    void queryClient.invalidateQueries({ queryKey: ["dados"] });
+  };
+
+  const atualizar = useMutation({
+    mutationFn: (forcar: boolean) => api.atualizarDados({ forcar }),
+    onMutate: () => {
+      armarAcompanhamento();
+    },
+    // Sem desarmar no erro: a releitura do onSettled traz o status de falha
+    // para a tela mostrar o aviso, e o efeito desarma ao recebê-la.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  // Estado da atualização do assistente guardado no servidor: andamento,
+  // travado ou resultado ainda não visto reaparecem ao reabrir a tela.
+  const atualizacaoAssistente = useQuery({
+    queryKey: ["atualizacao-assistente"],
+    queryFn: () => api.estadoAtualizacaoAssistente({}),
+    // Consulta enquanto houver andamento, mesmo sem progresso: é essa
+    // leitura que aciona o vigia no servidor para retomar ou encerrar
+    // a execução — nunca "em andamento" sem ninguém rodando.
+    refetchInterval: (q) => {
+      const s = q.state.data;
+      return s && (s.status === "verificando" || s.status === "em_andamento")
+        ? 8000
+        : false;
+    },
+  });
+  const estadoAssistente = atualizacaoAssistente.data;
+  const avisoAssistente =
+    estadoAssistente &&
+    estadoAssistente.status !== "nenhuma" &&
+    (!estadoAssistente.resultadoVisto ||
+      estadoAssistente.status === "em_andamento")
+      ? estadoAssistente
+      : null;
+
+  const carregando = exibido === null && !consulta.isError;
+  const dados = exibido?.dados ?? null;
+  const status = exibido?.status;
+  const operacoes = exibido?.operacoes ?? [];
+  const pendentes = operacoes.filter((op) => op.status === "pendente");
+  const ultimaFalha = operacoes.find(
+    (op) => op.status === "erro" && Date.now() - new Date(op.createdAt).getTime() < 30 * 60 * 1000,
+  );
+
+  const atualizadoAs = exibido?.atualizadoEm
+    ? new Intl.DateTimeFormat("pt-BR", {
+        timeZone: FUSO,
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(new Date(exibido.atualizadoEm))
+    : null;
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <main className="mx-auto w-full max-w-2xl px-4 pb-6">
+        {/* Selo discreto de papel: só quem cuida vê, na tela inicial.
+            Quem toma não tem selo — a tela é dela, sem marca de
+            supervisão. */}
+        {QUEM_CUIDA && (
+          <p className="pt-4 text-center text-sm font-semibold text-[var(--dim)]">
+            {CONFIG_PUBLICA.titulo} · quem cuida
+          </p>
+        )}
+        {/* Menu: uma barra branca única; a aba selecionada pinta toda a
+            região dela, sem botões soltos arredondados. */}
+        <nav
+          aria-label="Abas"
+          className="mt-4 mb-3 grid grid-cols-5 overflow-hidden rounded-[var(--radius)] bg-white"
+        >
+          {(
+            [
+              ["hoje", "☀️", "Hoje"],
+              ["estoque", "📦", "Estoque"],
+              ["receitas", "🧾", "Receitas"],
+              ["exames", "🧪", "Exames"],
+              ["lista", "📝", "Lista"],
+            ] as [Aba, string, string][]
+          ).map(([id, icone, rotulo], indice) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={aba === id}
+              onClick={() => setAba(id)}
+              className={`flex flex-col items-center justify-center gap-0.5 px-1 py-2.5 text-[13px] leading-tight font-bold sm:flex-row sm:gap-1.5 sm:text-base ${
+                indice > 0 ? "border-l border-[var(--border)]" : ""
+              } ${
+                aba === id
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "bg-white text-[var(--dim)]"
+              }`}
+            >
+              <span aria-hidden="true">{icone}</span>
+              {rotulo}
+            </button>
+          ))}
+        </nav>
+
+        <div className="flex items-center justify-between gap-3 pb-4">
+          <BotaoVersiculo />
+          <div className="flex items-center gap-3 text-sm text-[var(--dim)]">
+            <span>
+              {status?.running
+                ? "Atualizando da planilha…"
+                : atualizadoAs
+                  ? `atualizado às ${atualizadoAs}`
+                  : "ainda sem dados da planilha"}
+            </span>
+            <button
+              type="button"
+              onClick={() => atualizar.mutate(true)}
+              disabled={atualizar.isPending || status?.running}
+              className="rounded-full bg-[var(--accent)] px-3 py-1 font-semibold text-[var(--on-accent)] disabled:opacity-50"
+            >
+              Atualizar
+            </button>
+          </div>
+        </div>
+        {status?.error && dados && (
+            <p className="mb-3 text-sm text-[#a33b3b]">
+              Não consegui reler a planilha agora; mostrando os dados de {atualizadoAs}. Toque em
+              Atualizar para tentar de novo.
+            </p>
+          )}
+          {pendentes.map((op) => (
+            <p key={op.id} className="mb-3 rounded-xl bg-white px-3 py-2 text-sm font-medium">
+              ⏳{" "}
+              {op.tipo === "exame-arquivo" || op.tipo === "infusao-agenda"
+                ? `${op.detalhe}…`
+                : `Registrando na planilha: ${op.detalhe}…`}
+            </p>
+          ))}
+          {ultimaFalha && pendentes.length === 0 && (
+            <div className="mb-3 rounded-xl bg-white px-3 py-2 text-sm text-[#a33b3b]">
+              {ultimaFalha.tipo === "exame-arquivo" ? (
+                <>
+                  <p>
+                    ⚠️ O exame ficou cadastrado, mas o arquivo não foi salvo no Drive
+                    {ultimaFalha.erro ? `: ${ultimaFalha.erro}` : "."} Anexe a foto/arquivo de
+                    novo no exame já cadastrado, na aba Exames.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setAba("exames")}
+                    className="mt-2 rounded-full bg-[var(--accent)] px-3 py-1 font-semibold text-[var(--on-accent)]"
+                  >
+                    Ir para a aba Exames
+                  </button>
+                </>
+              ) : ultimaFalha.tipo === "infusao-agenda" ? (
+                <p>⚠️ {ultimaFalha.erro ?? "Não consegui concluir o registro."}</p>
+              ) : (
+                <p>
+                  ⚠️ Não deu certo: {ultimaFalha.detalhe}. Confira a planilha antes de repetir,
+                  para não lançar duas vezes.
+                </p>
+              )}
+            </div>
+        )}
+        {avisoAssistente && (
+          <div className="mb-3 rounded-xl bg-white px-3 py-2 text-sm font-medium" aria-live="polite">
+            <p>
+              {avisoAssistente.travada
+                ? `⚠️ Atualização do assistente sem progresso desde ${formatarDesde(avisoAssistente.atualizadoEm)} (horário de São Paulo) — retomando sozinha ou encerrando com o motivo, veja no rodapé.`
+                : avisoAssistente.status === "em_andamento"
+                  ? `⏳ Atualização do assistente para a versão ${avisoAssistente.versaoPublicada} em andamento${avisoAssistente.etapa ? `: ${avisoAssistente.etapa}` : ""} (desde ${formatarDesde(avisoAssistente.iniciadoEm)}, horário de São Paulo).`
+                  : avisoAssistente.status === "nova_disponivel"
+                    ? `Tem versão nova do assistente: ${avisoAssistente.versaoPublicada} (a sua é a ${avisoAssistente.versaoInstalada}).`
+                    : avisoAssistente.status === "erro"
+                      ? "⚠️ A verificação/atualização do assistente não deu certo."
+                      : "✅ Assistente na versão mais recente."}
+            </p>
+            <button
+              type="button"
+              onClick={() =>
+                document
+                  .getElementById("atualizacao-assistente")
+                  ?.scrollIntoView({ behavior: "smooth", block: "center" })
+              }
+              className="mt-2 rounded-full bg-[var(--accent)] px-3 py-1 font-semibold text-[var(--on-accent)]"
+            >
+              Ver no rodapé
+            </button>
+          </div>
+        )}
+        {carregando && <p className="py-10 text-center text-[var(--dim)]">Carregando…</p>}
+
+        {!carregando && !dados && (
+          <section className="rounded-[var(--radius)] bg-white p-6 text-center">
+            <p className="text-lg font-semibold">Ainda não consegui ler a planilha</p>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {status?.running
+                ? "Estou lendo a planilha agora; os dados aparecem aqui em instantes."
+                : "Sem dados para mostrar por enquanto. Toque para tentar de novo."}
+            </p>
+            <button
+              type="button"
+              onClick={() => atualizar.mutate(true)}
+              disabled={atualizar.isPending || status?.running}
+              className="mt-4 rounded-full bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50"
+            >
+              Tentar de novo
+            </button>
+          </section>
+        )}
+
+        {dados && aba === "hoje" && (
+          <Hoje
+            dados={dados}
+            infusao={exibido?.infusao ?? { config: null, historico: [] }}
+            exames={exibido?.exames ?? []}
+            irPara={setAba}
+            acompanharOperacao={acompanharOperacao}
+          />
+        )}
+        {dados && aba === "estoque" && (
+          <Estoque
+            dados={dados}
+            somenteLeitura={!QUEM_CUIDA}
+            acompanharOperacao={acompanharOperacao}
+          />
+        )}
+        {dados && aba === "receitas" && (
+          <Receitas dados={dados} acompanharOperacao={acompanharOperacao} />
+        )}
+        {dados && aba === "exames" && (
+          <Exames
+            exames={exibido?.exames ?? []}
+            acompanharOperacao={acompanharOperacao}
+          />
+        )}
+        {dados && aba === "lista" && (
+          <Lista
+            dados={dados}
+            infusao={exibido?.infusao ?? { config: null, historico: [] }}
+          />
+        )}
+
+        <footer className="pt-8 pb-safe text-center">
+          <p className="text-2xl font-bold">{CONFIG_PUBLICA.titulo}</p>
+          <button
+            type="button"
+            onClick={() => setSobreAberto(true)}
+            className="mt-3 rounded-full bg-white px-5 py-2.5 font-semibold"
+          >
+            ℹ️ Sobre este assistente
+          </button>
+          <p className="mt-3 text-sm text-[var(--dim)]">
+            Assistente de Medicações · versão {CONFIG_PUBLICA.versao} · código{" "}
+            {CONFIG_PUBLICA.codigoFonte} · {CONFIG_PUBLICA.dataVersao}
+            <br />
+            idealizado por {CONFIG_PUBLICA.nomeQuemCuida}
+          </p>
+          <AtualizacaoAssistente />
+        </footer>
+      </main>
+
+      {sobreAberto && (
+        <Sobre
+          dados={dados}
+          infusao={exibido?.infusao ?? { config: null, historico: [] }}
+          exames={exibido?.exames ?? []}
+          fechar={() => setSobreAberto(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function Hoje({
+  dados,
+  infusao,
+  exames,
+  irPara,
+  acompanharOperacao,
+}: {
+  dados: Snapshot;
+  infusao: Infusao;
+  exames: Exame[];
+  irPara: (aba: Aba) => void;
+  acompanharOperacao: () => void;
+}) {
+  const agora = agoraSP();
+  const blocos = useMemo(() => montarBlocos(dados.medicacoes), [dados]);
+  const semanais = useMemo(() => montarSemanais(dados.medicacoes), [dados]);
+  // 1.2.3: semanais só aparecem quando há medicamento do dia da semana
+  // atual, mostrando só os daquele dia (só os daquele dia da semana).
+  const semanalHoje = semanais.filter((s) => s.diaSemana === agora.diaSemana);
+
+  const confirmacoesHoje = dados.confirmacoes.filter((c) => {
+    const d = parseDataBR(c.dataHora);
+    return d && diasEntre(agora.data, d) === 0;
+  });
+  // Horário confirmado hoje: a confirmação registrada menciona o bloco
+  // (ex.: "08:00" ou "8h"). Sem menção ao horário, não dá para atribuir a
+  // confirmação a um bloco específico — aí quem recolhe é o relógio.
+  const horarioConfirmado = (horario: string) => {
+    const [h = "0", m = "00"] = horario.split(":");
+    const padrao = new RegExp(
+      `(^|\\D)0?${Number(h)}:${m}(\\D|$)${m === "00" ? `|(^|\\D)0?${Number(h)}h(\\D|$)` : ""}`,
+    );
+    return confirmacoesHoje.some((c) =>
+      padrao.test(`${c.medicamento} ${c.observacao}`.toLowerCase()),
+    );
+  };
+  // Blocos que já passaram do horário, ou já confirmados, vão recolhidos
+  // para o fim da lista; os que ainda vêm ficam abertos, próximo primeiro.
+  const [blocosAbertos, setBlocosAbertos] = useState<ReadonlySet<string>>(new Set());
+  const alternarBloco = (horario: string) =>
+    setBlocosAbertos((atual) => {
+      const proximo = new Set(atual);
+      if (proximo.has(horario)) proximo.delete(horario);
+      else proximo.add(horario);
+      return proximo;
+    });
+  const blocosFuturos = blocos.filter(
+    (b) => b.minutos > agora.minutos && !horarioConfirmado(b.horario),
+  );
+  const blocosPassados = blocos.filter((b) => !blocosFuturos.includes(b));
+  const proximoBloco = blocosFuturos[0] ?? null;
+
+  // Avisos determinísticos (skill 1.2.4, references/regras-avisos.md):
+  // mesma planilha e mesma data produzem os mesmos avisos e a mesma
+  // contagem nos dois lados. Grupos em ordem fixa — receitas para
+  // resolver, receita vencendo, estoque, exame, processo SUS — cada um
+  // recolhido com a contagem, e o total visível no título. A infusão é
+  // o cartão próprio abaixo, só nos 7 dias anteriores.
+  interface AvisoItem {
+    chave: string;
+    titulo: string;
+    detalhe: string;
+  }
+  const receitasParaResolver: AvisoItem[] = [];
+  const receitasVencendo: AvisoItem[] = [];
+  const processoSus: AvisoItem[] = [];
+  const cadastroPorNome = new Map(
+    dados.medicacoes.map((m) => [m.medicamento.trim().toLowerCase(), m]),
+  );
+  const mesAtual = new Date(agora.data.getFullYear(), agora.data.getMonth(), 1);
+
+  // Processo SUS (semestral): só a partir do mês do vencimento do
+  // processo. Com o processo vigente
+  // não entra em aviso nenhum.
+  for (const med of dados.medicacoes) {
+    if (!ehSus(med) || med.status.toLowerCase() !== "ativo") continue;
+    if (receitaSusTipo(med) !== "semestral") continue;
+    const venceProcesso = processoSusVence(med, dados.receitas);
+    if (!venceProcesso) {
+      processoSus.push({
+        chave: `sus-${med.medicamento}`,
+        titulo: `${med.medicamento} · 🏥 SUS`,
+        detalhe: "informar quando o processo vence",
+      });
+    } else if (mesAtual.getTime() >= venceProcesso.getTime()) {
+      processoSus.push({
+        chave: `sus-${med.medicamento}`,
+        titulo: `${med.medicamento} · 🏥 SUS`,
+        detalhe:
+          mesAtual.getTime() === venceProcesso.getTime()
+            ? `processo vence em ${rotuloMesAno(venceProcesso)} · levar nova receita em ${rotuloMesAno(somarMeses(venceProcesso, 1))}`
+            : `processo vencido desde ${rotuloMesAno(venceProcesso)} · levar nova receita`,
+      });
+    }
+  }
+
+  // Receitas, um aviso por medicamento, pela receita registrada de
+  // vencimento mais distante: sem registro ou vencida vai para
+  // "Receitas para resolver"; vigente vencendo em até 10 dias (e de
+  // novo em até 5) vai para "Receita vencendo". Linha placeholder "sem
+  // registro" de medicamento que já tem receita registrada (ex.:
+  // outra vigente) não avisa. SUS semestral é governado pelo processo
+  // (acima); SUS mensal precisa de receita todo mês.
+  const nomesQueExigemReceita = new Map<string, string>();
+  for (const med of dados.medicacoes) {
+    if (med.status.toLowerCase() !== "ativo") continue;
+    if (med.controlado.trim().toLowerCase() === "sim" || ehSus(med)) {
+      nomesQueExigemReceita.set(
+        med.medicamento.trim().toLowerCase(),
+        med.medicamento,
+      );
+    }
+  }
+  for (const r of dados.receitas) {
+    if (r.status.toLowerCase() === "encerrada") continue;
+    const chaveNome = r.medicamento.trim().toLowerCase();
+    if (!nomesQueExigemReceita.has(chaveNome)) {
+      nomesQueExigemReceita.set(chaveNome, r.medicamento);
+    }
+  }
+  for (const [chaveNome, nome] of nomesQueExigemReceita) {
+    const med = cadastroPorNome.get(chaveNome);
+    if (med && med.status.toLowerCase() !== "ativo") continue;
+    const sus = ehSus(med);
+    if (sus && receitaSusTipo(med) === "semestral") continue;
+    const registradas = dados.receitas
+      .filter(
+        (r) =>
+          r.medicamento.trim().toLowerCase() === chaveNome &&
+          r.status.toLowerCase() !== "encerrada" &&
+          receitaRegistrada(r),
+      )
+      .map((r) => ({ receita: r, vence: parseDataBR(r.venceEm) }))
+      .filter(
+        (x): x is { receita: Receita; vence: Date } => x.vence !== null,
+      )
+      .sort((a, b) => b.vence.getTime() - a.vence.getTime());
+    const maisDistante = registradas[0];
+    if (!maisDistante) {
+      receitasParaResolver.push({
+        chave: `sem-registro-${nome}`,
+        titulo: `${nome}${sus ? " · 🏥 SUS · receita mensal" : ""}`,
+        detalhe: sus ? "sem receita do mês" : "sem registro",
+      });
+      continue;
+    }
+    const dias = diasEntre(agora.data, maisDistante.vence);
+    if (dias > 10) continue;
+    const r = maisDistante.receita;
+    const titulo = [
+      nome,
+      r.medico,
+      r.segundaVia.trim().toLowerCase() === "sim" ? "2ª via" : "",
+      sus
+        ? "🏥 SUS · receita mensal"
+        : tipoDaReceita(r) === "impressa"
+          ? "🖨️ impressa (levar na compra)"
+          : "📱 digital",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (dias < 0) {
+      receitasParaResolver.push({
+        chave: `vencida-${nome}`,
+        titulo,
+        detalhe: sus
+          ? "levar a receita do mês"
+          : `vencida há ${-dias} ${-dias === 1 ? "dia" : "dias"}`,
+      });
+    } else {
+      receitasVencendo.push({
+        chave: `vencendo-${nome}`,
+        titulo,
+        detalhe:
+          dias === 0
+            ? "vence hoje"
+            : `vence em ${dias} ${dias === 1 ? "dia" : "dias"}`,
+      });
+    }
+  }
+
+  // Estoque: saldo para até 14 dias (marcos 14/3/0). Item "a conferir"
+  // (frasco, "a conferir") não entra em Avisos — só no Estoque, com o selo.
+  const estoqueAcabando: AvisoItem[] = dados.estoque
+    .map((e) => ({ ...e, dias: numeroPt(e.diasRestantes) }))
+    .filter(
+      (e) =>
+        e.dias !== null &&
+        e.dias <= 14 &&
+        !e.etiqueta.toLowerCase().includes("conferir"),
+    )
+    .sort((a, b) => (a.dias ?? 0) - (b.dias ?? 0))
+    .map((e) => ({
+      chave: `estoque-${e.medicamento}`,
+      titulo: e.medicamento,
+      detalhe:
+        (e.dias ?? 0) <= 0
+          ? "acabou"
+          : `${formatarNumero(e.dias ?? 0)} ${e.dias === 1 ? "dia" : "dias"}`,
+    }));
+
+  // Exame pendente: só entra quando a requisição vence em até 10 dias
+  // (1.2.4; antes eram 7). Fora disso, fica só na aba Exames — ex.:
+  // requisição vencendo em 25 dias não avisa.
+  const examesParaFazer: AvisoItem[] = exames
+    .filter((e) => e.status === "pendente")
+    .map((e) => {
+      const solicitacao = parseDataISO(e.dataSolicitacao);
+      const vence = solicitacao ? somarDias(solicitacao, e.validadeDias) : null;
+      return { exame: e, dias: vence ? diasEntre(agora.data, vence) : null };
+    })
+    .filter((x) => x.dias !== null && x.dias <= 10)
+    .sort((a, b) => (a.dias ?? 0) - (b.dias ?? 0))
+    .map(({ exame, dias }) => ({
+      chave: `exame-${exame.id}`,
+      titulo: `🧪 ${primeiroExame(exame)} · ${exame.medico}${
+        exame.tipo === "impressa" ? " · 🖨️ levar o papel" : " · 📱 digital"
+      }`,
+      detalhe:
+        dias !== null && dias < 0
+          ? `requisição vencida há ${-dias} ${-dias === 1 ? "dia" : "dias"}`
+          : dias === 0
+            ? "requisição vence hoje"
+            : `requisição vence em ${dias} ${dias === 1 ? "dia" : "dias"}`,
+    }));
+
+  const gruposAvisos = [
+    {
+      chave: "receitas-resolver",
+      titulo: "Receitas para resolver",
+      itens: receitasParaResolver,
+      acaoRotulo: "Ver receitas",
+      acao: () => irPara("receitas"),
+    },
+    {
+      chave: "receita-vencendo",
+      titulo: "Receita vencendo",
+      itens: receitasVencendo,
+      acaoRotulo: "Ver receitas",
+      acao: () => irPara("receitas"),
+    },
+    {
+      chave: "estoque",
+      titulo: "Estoque acabando",
+      itens: estoqueAcabando,
+      acaoRotulo: "Ver estoque e registrar compra",
+      acao: () => irPara("estoque"),
+    },
+    {
+      chave: "exames",
+      titulo: "Exames para fazer",
+      itens: examesParaFazer,
+      acaoRotulo: "Ver exames",
+      acao: () => irPara("exames"),
+    },
+    {
+      chave: "processo-sus",
+      titulo: "Processo SUS",
+      itens: processoSus,
+      acaoRotulo: "Ver receitas",
+      acao: () => irPara("receitas"),
+    },
+  ].filter((g) => g.itens.length > 0);
+  const totalAvisos = gruposAvisos.reduce((soma, g) => soma + g.itens.length, 0);
+  const [gruposAbertos, setGruposAbertos] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const alternarGrupo = (chave: string) =>
+    setGruposAbertos((atual) => {
+      const proximo = new Set(atual);
+      if (proximo.has(chave)) proximo.delete(chave);
+      else proximo.add(chave);
+      return proximo;
+    });
+
+  return (
+    <div className="space-y-4">
+      {/* Avisos logo depois da linha da cruz e do Atualizar, agrupados
+          por tipo em ordem fixa, recolhidos com a contagem (1.2.4). */}
+      {totalAvisos > 0 && (
+        <section aria-label="Avisos" className="rounded-[var(--radius)] bg-white p-5">
+          <h2 className="text-lg font-bold">⚠️ Avisos ({totalAvisos})</h2>
+          {gruposAvisos.map((grupo) => {
+            const aberto = gruposAbertos.has(grupo.chave);
+            return (
+              <div key={grupo.chave} className="mt-3">
+                <button
+                  type="button"
+                  aria-expanded={aberto}
+                  onClick={() => alternarGrupo(grupo.chave)}
+                  className="flex w-full items-center justify-between gap-3 text-left"
+                >
+                  <span className="font-semibold">
+                    {grupo.titulo}{" "}
+                    <span className="rounded-full bg-[#fbe3e3] px-2 py-0.5 text-xs font-bold text-[#a33b3b]">
+                      {grupo.itens.length}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="text-xl font-bold text-[var(--accent-strong)]"
+                  >
+                    {aberto ? "▾" : "▸"}
+                  </span>
+                </button>
+                {aberto && (
+                  <>
+                    <ul className="mt-1 space-y-1">
+                      {grupo.itens.map((aviso) => (
+                        <li
+                          key={aviso.chave}
+                          className="flex justify-between gap-3"
+                        >
+                          <span>{aviso.titulo}</span>
+                          <span className="text-right font-bold text-[#a33b3b]">
+                            {aviso.detalhe}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      onClick={grupo.acao}
+                      className="mt-2 rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)]"
+                    >
+                      {grupo.acaoRotulo}
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      <section className="rounded-[var(--radius)] bg-white p-5">
+        <p className="text-sm font-medium text-[var(--dim)] first-letter:uppercase">{agora.rotuloData}</p>
+        {proximoBloco ? (
+          <>
+            <p className="mt-1 text-sm text-[var(--dim)]">Próximo horário</p>
+            <p className="text-5xl font-extrabold text-[var(--accent-strong)]">
+              {proximoBloco.horario}
+            </p>
+            {/* Só os nomes, sem mg — igual nos dois lados. */}
+            <p className="mt-1 font-medium">
+              {proximoBloco.itens.map((i) => i.medicamento).join(", ")}
+            </p>
+          </>
+        ) : (
+          <p className="mt-2 text-xl font-bold">
+            Blocos de hoje encerrados
+            {blocos[0] ? ` · amanhã começa às ${blocos[0].horario}` : ""}
+          </p>
+        )}
+        {confirmacoesHoje.length > 0 ? (
+          <div className="mt-4 rounded-xl bg-[var(--bg)] px-3 py-2 text-sm">
+            <p className="font-semibold">✅ Confirmações registradas hoje</p>
+            <ul className="mt-1 space-y-0.5">
+              {confirmacoesHoje.map((c, i) => (
+                <li key={i}>
+                  {c.dataHora}
+                  {c.medicamento ? ` — ${c.medicamento}` : ""}
+                  {c.observacao ? ` (${c.observacao})` : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <p className="mt-4 text-sm text-[var(--dim)]">Sem confirmação registrada hoje.</p>
+        )}
+      </section>
+
+      <InfusaoCard infusao={infusao} acompanharOperacao={acompanharOperacao} />
+
+      {semanalHoje.length > 0 && (
+        <section className="rounded-[var(--radius)] bg-white p-5">
+          <h2 className="text-lg font-bold">Semanal de hoje</h2>
+          {semanalHoje.map((s) => {
+            const confirmado = horarioConfirmado(s.horario);
+            const recolhido = s.minutos <= agora.minutos || confirmado;
+            const chave = `semanal-${s.med.medicamento}`;
+            const aberto = !recolhido || blocosAbertos.has(chave);
+            const titulo = `${s.horario} — ${s.med.medicamento}${s.med.cpPorDose ? ` · ${s.med.cpPorDose} cp` : ""}`;
+            return (
+              <div
+                key={s.med.medicamento}
+                className={`mt-2 rounded-xl px-3 py-2 ${
+                  ehSus(s.med) && receitaSusTipo(s.med) === "semestral" && !recolhido
+                    ? "border-2 border-[var(--accent-strong)] bg-[var(--bg)]"
+                    : "bg-[var(--bg)]"
+                }`}
+              >
+                {recolhido ? (
+                  <button
+                    type="button"
+                    aria-expanded={aberto}
+                    onClick={() => alternarBloco(chave)}
+                    className="flex w-full items-center justify-between gap-3 text-left"
+                  >
+                    <span className="font-bold text-[var(--dim)]">
+                      {titulo}
+                      <span className="ml-2 text-xs font-semibold">
+                        {confirmado ? "✅ confirmado" : "já passou"}
+                      </span>
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-xl font-bold text-[var(--accent-strong)]"
+                    >
+                      {aberto ? "▾" : "▸"}
+                    </span>
+                  </button>
+                ) : (
+                  <p className="font-bold">{titulo}</p>
+                )}
+                {aberto && (
+                  <p className="text-sm text-[var(--dim)]">
+                    {descricaoDose(s.med)}
+                    {s.med.observacao ? ` · ${s.med.observacao}` : ""}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Horários que ainda vêm, abertos (próximo primeiro); depois da
+          divisória, os que já passaram ou já foram confirmados, recolhidos
+          no fim da lista — tocar abre para conferir. */}
+      <section aria-label="Blocos do dia" className="space-y-3">
+        {blocosFuturos.map((bloco) => {
+          const ehProximo = proximoBloco?.horario === bloco.horario;
+          return (
+            <article
+              key={bloco.horario}
+              className={`rounded-[var(--radius)] bg-white p-5 ${
+                ehProximo ? "ring-2 ring-[var(--accent)]" : ""
+              }`}
+            >
+              <h2 className="flex items-baseline gap-2">
+                <span className="text-2xl font-extrabold">{bloco.horario}</span>
+                {ehProximo && (
+                  <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-xs font-bold text-[var(--on-accent)]">
+                    próximo
+                  </span>
+                )}
+              </h2>
+              <ul className="mt-2 divide-y divide-[var(--border)]">
+                {bloco.itens.map((med) => (
+                  <li key={med.medicamento} className="flex justify-between gap-3 py-2">
+                    <span className="font-medium">{med.medicamento}</span>
+                    <span className="text-right text-sm text-[var(--dim)]">
+                      {descricaoDose(med)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </article>
+          );
+        })}
+
+        {blocosPassados.length > 0 && (
+          <>
+            <div aria-hidden="true" className="flex items-center gap-3 pt-1">
+              <span className="h-px flex-1 bg-[var(--border)]" />
+              <span className="text-xs font-semibold tracking-wide text-[var(--dim)]">
+                horários anteriores
+              </span>
+              <span className="h-px flex-1 bg-[var(--border)]" />
+            </div>
+            {blocosPassados.map((bloco) => {
+              const confirmado = horarioConfirmado(bloco.horario);
+              const aberto = blocosAbertos.has(bloco.horario);
+              return (
+                <article
+                  key={bloco.horario}
+                  className="rounded-[var(--radius)] bg-white px-5 py-3"
+                >
+                  <h2>
+                    <button
+                      type="button"
+                      aria-expanded={aberto}
+                      onClick={() => alternarBloco(bloco.horario)}
+                      className="flex w-full items-center justify-between gap-3 text-left"
+                    >
+                      <span className="flex flex-wrap items-baseline gap-x-2">
+                        <span className="text-xl font-extrabold text-[var(--dim)]">
+                          {bloco.horario}
+                        </span>
+                        <span className="text-xs font-semibold text-[var(--dim)]">
+                          {confirmado ? "✅ confirmado" : "já passou"} ·{" "}
+                          {bloco.itens.length}{" "}
+                          {bloco.itens.length === 1 ? "medicamento" : "medicamentos"}
+                        </span>
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="text-xl font-bold text-[var(--accent-strong)]"
+                      >
+                        {aberto ? "▾" : "▸"}
+                      </span>
+                    </button>
+                  </h2>
+                  {aberto && (
+                    <ul className="mt-1 divide-y divide-[var(--border)]">
+                      {bloco.itens.map((med) => (
+                        <li
+                          key={med.medicamento}
+                          className="flex justify-between gap-3 py-2"
+                        >
+                          <span className="font-medium">{med.medicamento}</span>
+                          <span className="text-right text-sm text-[var(--dim)]">
+                            {descricaoDose(med)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </article>
+              );
+            })}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// ---- Infusão de imunobiológico ----
+// Não é estoque nem compra: é ciclo (a cada 6 semanas, sessão de 3 horas
+// no centro de infusão). Por enquanto é só controle de agenda:
+// o cartão recolhido mostra a próxima data; os detalhes (intervalo, local,
+// sessão, última) e os controles da agenda ficam expandidos. Sem data
+// marcada, mostra a estimativa (última + intervalo) como estimativa.
+function parseDataISO(valor: string): Date | null {
+  const m = valor.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function formatarDataISO(valor: string): string {
+  const d = parseDataISO(valor);
+  return d ? d.toLocaleDateString("pt-BR") : valor;
+}
+
+function rotuloDataLonga(valor: string): string {
+  const d = parseDataISO(valor);
+  if (!d) return valor;
+  return new Intl.DateTimeFormat("pt-BR", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(d);
+}
+
+function somarDias(data: Date, dias: number): Date {
+  const d = new Date(data);
+  d.setDate(d.getDate() + dias);
+  return d;
+}
+
+function paraISO(d: Date): string {
+  const fmt = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${fmt(d.getMonth() + 1)}-${fmt(d.getDate())}`;
+}
+
+function InfusaoCard({
+  infusao,
+  acompanharOperacao,
+}: {
+  infusao: Infusao;
+  acompanharOperacao: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const agora = agoraSP();
+  const config = infusao.config;
+  const ultima = infusao.historico[0] ?? null;
+  const [expandido, setExpandido] = useState(false);
+  const [sucesso, setSucesso] = useState("");
+  const [erro, setErro] = useState("");
+
+  // Próxima data (agenda) — por enquanto é só controle de agenda:
+  // sem registrar infusão feita nem histórico na tela.
+  const [novaProxima, setNovaProxima] = useState("");
+  const [novaProximaHora, setNovaProximaHora] = useState("");
+
+  // Cadastro
+  const [cadMedicamento, setCadMedicamento] = useState("");
+  const [cadDose, setCadDose] = useState("");
+  const [cadLocal, setCadLocal] = useState("");
+  const [cadDuracao, setCadDuracao] = useState("");
+  const [cadIntervalo, setCadIntervalo] = useState("");
+
+  const aoAbrir = () => {
+    if (!expandido && config) {
+      setNovaProxima(config.proximaData ?? "");
+      setNovaProximaHora(config.proximaHora);
+      setCadMedicamento(config.medicamento);
+      setCadDose(config.dose);
+      setCadLocal(config.local);
+      setCadDuracao(String(config.duracaoHoras).replace(".", ","));
+      setCadIntervalo(String(config.intervaloSemanas));
+    }
+    setExpandido((v) => !v);
+  };
+
+  const atualizarProxima = useMutation({
+    mutationFn: (args: { proximaData: string; proximaHora: string }) =>
+      api.atualizarProximaInfusao(args),
+    onSuccess: (_r, args) => {
+      acompanharOperacao();
+      setSucesso(
+        `Registrando na planilha a próxima infusão: ${formatarDataISO(args.proximaData)}${args.proximaHora ? ` às ${args.proximaHora}` : ""}. A tela atualiza aqui em instantes.`,
+      );
+      setErro("");
+    },
+    onError: () => setErro("Não consegui atualizar a próxima infusão. Tente de novo."),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  const consultarAgenda = useMutation({
+    mutationFn: () => api.consultarAgendaInfusao({}),
+    onSuccess: () => {
+      acompanharOperacao();
+      setSucesso(
+        "Consultando a agenda para achar a próxima infusão… Se não achar, aviso aqui e você informa a data manualmente.",
+      );
+      setErro("");
+    },
+    onError: () => setErro("Não consegui iniciar a consulta à agenda. Tente de novo."),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  const salvarCadastro = useMutation({
+    mutationFn: (args: {
+      medicamento: string;
+      dose: string;
+      local: string;
+      duracaoHoras: number;
+      intervaloSemanas: number;
+    }) => api.salvarCadastroInfusao(args),
+    onSuccess: () => {
+      acompanharOperacao();
+      setSucesso("Registrando o cadastro da infusão na planilha. A tela atualiza aqui em instantes.");
+      setErro("");
+    },
+    onError: () => setErro("Não consegui salvar o cadastro da infusão. Tente de novo."),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  if (!config) {
+    return (
+      <section aria-label="Infusão" className="rounded-[var(--radius)] bg-white p-5">
+        <h2 className="text-lg font-bold">💉 Infusão (imunobiológico)</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Cadastro da infusão ainda não carregado. Toque em Atualizar.
+        </p>
+      </section>
+    );
+  }
+
+  const proxima = config.proximaData ? parseDataISO(config.proximaData) : null;
+  const estimada =
+    !proxima && ultima
+      ? somarDias(
+          parseDataISO(ultima.data) ?? agora.data,
+          config.intervaloSemanas * 7,
+        )
+      : null;
+  const dataReferencia = proxima ?? estimada;
+  const diasParaProxima = dataReferencia
+    ? diasEntre(agora.data, dataReferencia)
+    : null;
+  const atrasada = diasParaProxima !== null && diasParaProxima < 0;
+  const perto = diasParaProxima !== null && diasParaProxima <= 7;
+  // 1.2.3: aviso/cartão de infusão só aparece nos 7 dias anteriores à
+  // próxima infusão (sem data marcada ou atrasada continua aparecendo,
+  // porque precisa de ação). Fora da janela, some da tela Hoje — a
+  // Lista médica continua mostrando a infusão.
+  if (diasParaProxima !== null && diasParaProxima > 7) return null;
+
+  const rotuloDias =
+    diasParaProxima === null
+      ? ""
+      : diasParaProxima < 0
+        ? `passou há ${-diasParaProxima} ${-diasParaProxima === 1 ? "dia" : "dias"}`
+        : diasParaProxima === 0
+          ? "é hoje"
+          : diasParaProxima === 1
+            ? "é amanhã"
+            : `em ${diasParaProxima} dias`;
+
+  function enviarProxima(evento: React.FormEvent) {
+    evento.preventDefault();
+    setSucesso("");
+    if (!parseDataISO(novaProxima)) {
+      setErro("Informe a data da próxima infusão lançada na agenda.");
+      return;
+    }
+    atualizarProxima.mutate({
+      proximaData: novaProxima,
+      proximaHora: novaProximaHora,
+    });
+  }
+
+  function enviarCadastro(evento: React.FormEvent) {
+    evento.preventDefault();
+    setSucesso("");
+    const duracao = numeroPt(cadDuracao);
+    const intervalo = numeroPt(cadIntervalo);
+    if (!cadMedicamento.trim()) {
+      setErro("Informe o medicamento da infusão.");
+      return;
+    }
+    if (duracao === null || duracao <= 0) {
+      setErro("Informe a duração da sessão em horas.");
+      return;
+    }
+    if (intervalo === null || intervalo <= 0 || !Number.isInteger(intervalo)) {
+      setErro("Informe o intervalo em semanas (ex.: 6).");
+      return;
+    }
+    salvarCadastro.mutate({
+      medicamento: cadMedicamento.trim(),
+      dose: cadDose.trim(),
+      local: cadLocal.trim(),
+      duracaoHoras: duracao,
+      intervaloSemanas: intervalo,
+    });
+  }
+
+  const classeInput =
+    "mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5";
+
+  return (
+    <section
+      aria-label="Infusão de imunobiológico"
+      className={`rounded-[var(--radius)] bg-white p-5 ${
+        atrasada
+          ? "ring-2 ring-[#a33b3b]"
+          : perto
+            ? "ring-2 ring-[var(--accent)]"
+            : ""
+      }`}
+    >
+      <button
+        type="button"
+        aria-expanded={expandido}
+        onClick={aoAbrir}
+        className="flex w-full items-start justify-between gap-3 text-left"
+      >
+        <span>
+          <span className="text-lg font-bold">
+            💉 Infusão · {config.medicamento}
+            {config.dose ? ` ${config.dose}` : ""}
+          </span>
+          <span className="mt-1 block">
+            {dataReferencia ? (
+              <>
+                <strong
+                  className={atrasada ? "text-[#a33b3b]" : "text-[var(--accent-strong)]"}
+                >
+                  {proxima ? "Próxima" : "Próxima estimada"}:{" "}
+                  {rotuloDataLonga(paraISO(dataReferencia))}
+                  {proxima && config.proximaHora ? ` às ${config.proximaHora}` : ""} (
+                  {rotuloDias})
+                </strong>
+                {atrasada && (
+                  <span className="block text-sm font-medium text-[#a33b3b]">
+                    Já passou da data: consulte a agenda ou atualize a próxima
+                    data aqui.
+                  </span>
+                )}
+              </>
+            ) : (
+              <strong className="text-[#a33b3b]">
+                Sem próxima infusão marcada — informar a data da agenda.
+              </strong>
+            )}
+          </span>
+        </span>
+        <span aria-hidden="true" className="text-xl font-bold text-[var(--accent-strong)]">
+          {expandido ? "▾" : "▸"}
+        </span>
+      </button>
+
+      {sucesso && (
+        <p className="mt-2 text-sm font-medium text-[#2e7d4f]" aria-live="polite">
+          {sucesso}
+        </p>
+      )}
+      {erro && (
+        <p className="mt-2 text-sm font-medium text-[#a33b3b]" aria-live="polite">
+          {erro}
+        </p>
+      )}
+
+      {expandido && (
+        <div className="mt-4 space-y-5">
+          <p className="text-sm text-[var(--dim)]">
+            A cada {config.intervaloSemanas} semanas
+            {config.local ? ` · ${config.local}` : ""} · sessão de{" "}
+            {formatarNumero(config.duracaoHoras)}h
+            {ultima
+              ? ` · última em ${formatarDataISO(ultima.data)}${ultima.hora ? ` às ${ultima.hora}` : ""}`
+              : ""}
+            {!proxima && estimada
+              ? `. A data acima é estimativa (última + ${config.intervaloSemanas} semanas) — confirmar na agenda e atualizar aqui.`
+              : ""}
+          </p>
+          <form onSubmit={enviarProxima} className="space-y-3">
+            <h3 className="font-bold">📅 Próxima infusão (agenda)</h3>
+            <p className="text-sm text-[var(--dim)]">
+              A próxima data sempre é lançada na agenda. Depois de cada
+              infusão, consulte a agenda daqui ou informe a nova data abaixo.
+            </p>
+            <button
+              type="button"
+              disabled={consultarAgenda.isPending}
+              onClick={() => consultarAgenda.mutate()}
+              className="w-full rounded-full bg-[var(--bg)] py-3 font-bold disabled:opacity-50"
+            >
+              {consultarAgenda.isPending
+                ? "Consultando a agenda…"
+                : "🔎 Consultar agenda e atualizar"}
+            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="infusao-proxima-data" className="text-sm font-semibold">
+                  Data da próxima
+                </label>
+                <input
+                  id="infusao-proxima-data"
+                  type="date"
+                  value={novaProxima}
+                  onChange={(e) => setNovaProxima(e.target.value)}
+                  className={classeInput}
+                />
+              </div>
+              <div>
+                <label htmlFor="infusao-proxima-hora" className="text-sm font-semibold">
+                  Horário
+                </label>
+                <input
+                  id="infusao-proxima-hora"
+                  type="time"
+                  value={novaProximaHora}
+                  onChange={(e) => setNovaProximaHora(e.target.value)}
+                  className={classeInput}
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={atualizarProxima.isPending}
+              className="w-full rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)] disabled:opacity-50"
+            >
+              {atualizarProxima.isPending ? "Salvando…" : "Salvar próxima data"}
+            </button>
+          </form>
+
+          <form onSubmit={enviarCadastro} className="space-y-3">
+            <h3 className="font-bold">⚙️ Cadastro da infusão</h3>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="infusao-cad-medicamento" className="text-sm font-semibold">
+                  Medicamento
+                </label>
+                <input
+                  id="infusao-cad-medicamento"
+                  {...FIELDS.salvarCadastroInfusao.medicamento}
+                  value={cadMedicamento}
+                  onChange={(e) => setCadMedicamento(e.target.value)}
+                  className={classeInput}
+                />
+              </div>
+              <div>
+                <label htmlFor="infusao-cad-dose" className="text-sm font-semibold">
+                  Dose
+                </label>
+                <input
+                  id="infusao-cad-dose"
+                  {...FIELDS.salvarCadastroInfusao.dose}
+                  value={cadDose}
+                  onChange={(e) => setCadDose(e.target.value)}
+                  placeholder="Ex.: 100 mg/frasco"
+                  className={classeInput}
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="infusao-cad-local" className="text-sm font-semibold">
+                Local
+              </label>
+              <input
+                id="infusao-cad-local"
+                {...FIELDS.salvarCadastroInfusao.local}
+                value={cadLocal}
+                onChange={(e) => setCadLocal(e.target.value)}
+                className={classeInput}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="infusao-cad-intervalo" className="text-sm font-semibold">
+                  Intervalo (semanas)
+                </label>
+                <input
+                  id="infusao-cad-intervalo"
+                  inputMode="numeric"
+                  value={cadIntervalo}
+                  onChange={(e) => setCadIntervalo(e.target.value)}
+                  className={classeInput}
+                />
+              </div>
+              <div>
+                <label htmlFor="infusao-cad-duracao" className="text-sm font-semibold">
+                  Sessão (horas)
+                </label>
+                <input
+                  id="infusao-cad-duracao"
+                  inputMode="decimal"
+                  value={cadDuracao}
+                  onChange={(e) => setCadDuracao(e.target.value)}
+                  className={classeInput}
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={salvarCadastro.isPending}
+              className="w-full rounded-full bg-[var(--bg)] py-3 font-bold disabled:opacity-50"
+            >
+              {salvarCadastro.isPending ? "Salvando…" : "Salvar cadastro"}
+            </button>
+          </form>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Estoque({
+  dados,
+  somenteLeitura,
+  acompanharOperacao,
+}: {
+  dados: Snapshot;
+  // Quem toma: Estoque somente leitura, sem registrar compra nem
+  // corrigir saldo (o servidor também recusa essas ações nesse papel).
+  somenteLeitura: boolean;
+  acompanharOperacao: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [expandido, setExpandido] = useState(false);
+  const [medicamento, setMedicamento] = useState("");
+  const [caixas, setCaixas] = useState("");
+  const [cpPorCaixa, setCpPorCaixa] = useState("");
+  const [erroForm, setErroForm] = useState("");
+  const [sucesso, setSucesso] = useState("");
+
+  // Corrigir saldo: nova contagem física; o saldo passa a ser o valor contado.
+  const [corrigirExpandido, setCorrigirExpandido] = useState(false);
+  const [medCorrecao, setMedCorrecao] = useState("");
+  const [novoSaldo, setNovoSaldo] = useState("");
+  const [erroCorrecao, setErroCorrecao] = useState("");
+  const [sucessoCorrecao, setSucessoCorrecao] = useState("");
+
+  const dosePorMedicamento = new Map(
+    dados.medicacoes.map((m) => [m.medicamento.trim().toLowerCase(), m.dose]),
+  );
+  const controladoPorMedicamento = new Map(
+    dados.medicacoes.map((m) => [
+      m.medicamento.trim().toLowerCase(),
+      m.controlado.trim().toLowerCase() === "sim",
+    ]),
+  );
+  const cadastroPorMedicamento = new Map(
+    dados.medicacoes.map((m) => [m.medicamento.trim().toLowerCase(), m]),
+  );
+  const itens = [...dados.estoque]
+    .map((e) => ({ ...e, dias: numeroPt(e.diasRestantes), saldo: numeroPt(e.saldoCp) }))
+    .sort((a, b) => {
+      if (a.dias === null && b.dias === null) return a.medicamento.localeCompare(b.medicamento);
+      if (a.dias === null) return 1;
+      if (b.dias === null) return -1;
+      return a.dias - b.dias;
+    });
+
+  const qtdCaixas = numeroPt(caixas);
+  const qtdCpCaixa = numeroPt(cpPorCaixa);
+  const totalCp =
+    qtdCaixas !== null && qtdCpCaixa !== null && qtdCaixas > 0 && qtdCpCaixa > 0
+      ? qtdCaixas * qtdCpCaixa
+      : null;
+
+  const compra = useMutation({
+    mutationFn: (args: { medicamento: string; caixas: number; cpPorCaixa: number }) =>
+      api.registrarCompra(args),
+    onSuccess: (r, args) => {
+      acompanharOperacao();
+      setSucesso(
+        `Compra de ${formatarNumero(r.totalCp)} cp de ${args.medicamento} (${args.caixas} ${args.caixas === 1 ? "caixa" : "caixas"} de ${formatarNumero(args.cpPorCaixa)} cp) a caminho da planilha. O estoque e os avisos da tela Hoje atualizam aqui em instantes, sem precisar tocar em Atualizar.`,
+      );
+      setCaixas("");
+      setCpPorCaixa("");
+      setErroForm("");
+    },
+    onError: () => setErroForm("Não consegui registrar a compra. Tente de novo."),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  function enviar(evento: React.FormEvent) {
+    evento.preventDefault();
+    setSucesso("");
+    if (!medicamento) {
+      setErroForm("Escolha o medicamento comprado.");
+      return;
+    }
+    if (qtdCaixas === null || qtdCaixas <= 0 || !Number.isInteger(qtdCaixas)) {
+      setErroForm("Informe a quantidade de caixas compradas.");
+      return;
+    }
+    if (qtdCpCaixa === null || qtdCpCaixa <= 0) {
+      setErroForm("Informe quantos comprimidos vêm em cada caixa.");
+      return;
+    }
+    compra.mutate({ medicamento, caixas: qtdCaixas, cpPorCaixa: qtdCpCaixa });
+  }
+
+  // Só medicamentos contados em comprimidos (frasco fica "a conferir").
+  const corrigiveis = itens
+    .filter((item) => item.dias !== null && item.saldo !== null)
+    .sort((a, b) => a.medicamento.localeCompare(b.medicamento));
+  const itemCorrecao = corrigiveis.find((item) => item.medicamento === medCorrecao);
+  const novoSaldoNum = numeroPt(novoSaldo);
+  const diferencaCorrecao =
+    itemCorrecao && itemCorrecao.saldo !== null && novoSaldoNum !== null && novoSaldoNum >= 0
+      ? novoSaldoNum - itemCorrecao.saldo
+      : null;
+
+  const correcao = useMutation({
+    mutationFn: (args: { medicamento: string; novoSaldoCp: number }) =>
+      api.corrigirSaldo(args),
+    onSuccess: (_r, args) => {
+      acompanharOperacao();
+      setSucessoCorrecao(
+        `Saldo de ${args.medicamento} sendo corrigido para ${formatarNumero(args.novoSaldoCp)} cp na planilha. O estoque e os avisos da tela Hoje atualizam aqui em instantes, sem precisar tocar em Atualizar.`,
+      );
+      setNovoSaldo("");
+      setErroCorrecao("");
+    },
+    onError: () => setErroCorrecao("Não consegui corrigir o saldo. Tente de novo."),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  function enviarCorrecao(evento: React.FormEvent) {
+    evento.preventDefault();
+    setSucessoCorrecao("");
+    if (!medCorrecao) {
+      setErroCorrecao("Escolha o medicamento que você contou.");
+      return;
+    }
+    if (novoSaldoNum === null || novoSaldoNum < 0) {
+      setErroCorrecao("Informe quantos comprimidos você contou (pode ser 0).");
+      return;
+    }
+    correcao.mutate({ medicamento: medCorrecao, novoSaldoCp: novoSaldoNum });
+  }
+
+  return (
+    <div className="space-y-4">
+      {!somenteLeitura && (
+        <>
+      <section className="rounded-[var(--radius)] bg-white p-5">
+        <button
+          type="button"
+          aria-expanded={expandido}
+          onClick={() => setExpandido((v) => !v)}
+          className="flex w-full items-center justify-between gap-3 text-left"
+        >
+          <span className="text-lg font-bold">🛒 Registrar compra</span>
+          <span aria-hidden="true" className="text-xl font-bold text-[var(--accent-strong)]">
+            {expandido ? "▾" : "▸"}
+          </span>
+        </button>
+        {expandido && (
+          <form onSubmit={enviar} className="mt-3 space-y-3">
+            <div>
+              <label htmlFor="compra-medicamento" className="text-sm font-semibold">
+                Medicamento
+              </label>
+              <select
+                id="compra-medicamento"
+                value={medicamento}
+                onChange={(e) => setMedicamento(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+              >
+                <option value="">Escolher…</option>
+                {dados.medicacoes
+                  .filter((m) => m.status.toLowerCase() === "ativo")
+                  .map((m) => (
+                    <option key={m.medicamento} value={m.medicamento}>
+                      {nomeComDose(m.medicamento, m.dose)}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+              <div>
+                <label htmlFor="compra-caixas" className="text-sm font-semibold">
+                  Caixas
+                </label>
+                <input
+                  id="compra-caixas"
+                  inputMode="numeric"
+                  value={caixas}
+                  onChange={(e) => setCaixas(e.target.value)}
+                  placeholder="Ex.: 3"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                />
+              </div>
+              <div>
+                <label htmlFor="compra-cp-caixa" className="text-sm font-semibold">
+                  Cp por caixa
+                </label>
+                <input
+                  id="compra-cp-caixa"
+                  inputMode="decimal"
+                  value={cpPorCaixa}
+                  onChange={(e) => setCpPorCaixa(e.target.value)}
+                  placeholder="Ex.: 30"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                />
+              </div>
+              <div className="rounded-xl bg-[var(--bg)] px-3 py-2.5 text-center">
+                <p className="text-xs font-semibold text-[var(--dim)]">total</p>
+                <p className="text-lg font-extrabold leading-tight" aria-live="polite">
+                  {totalCp !== null ? `${formatarNumero(totalCp)} cp` : "— cp"}
+                </p>
+              </div>
+            </div>
+            {erroForm && <p className="text-sm font-medium text-[#a33b3b]">{erroForm}</p>}
+            {sucesso && <p className="text-sm font-medium text-[#2e7d4f]">{sucesso}</p>}
+            <button
+              type="submit"
+              disabled={compra.isPending}
+              className="w-full rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)] disabled:opacity-50"
+            >
+              {compra.isPending ? "Registrando…" : "Confirmar compra"}
+            </button>
+          </form>
+        )}
+        {!expandido && sucesso && (
+          <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucesso}</p>
+        )}
+      </section>
+
+      <section className="rounded-[var(--radius)] bg-white p-5">
+        <button
+          type="button"
+          aria-expanded={corrigirExpandido}
+          onClick={() => setCorrigirExpandido((v) => !v)}
+          className="flex w-full items-center justify-between gap-3 text-left"
+        >
+          <span className="text-lg font-bold">✏️ Corrigir saldo (nova contagem)</span>
+          <span aria-hidden="true" className="text-xl font-bold text-[var(--accent-strong)]">
+            {corrigirExpandido ? "▾" : "▸"}
+          </span>
+        </button>
+        {corrigirExpandido && (
+          <form onSubmit={enviarCorrecao} className="mt-3 space-y-3">
+            <p className="text-sm text-[var(--dim)]">
+              Contou os comprimidos e o saldo da tela está diferente? Informe o valor
+              contado que o saldo passa a ser esse. Se contar depois das doses do dia,
+              lembre que a baixa das 23h30 ainda desconta o consumo de hoje.
+            </p>
+            <div>
+              <label htmlFor="correcao-medicamento" className="text-sm font-semibold">
+                Medicamento
+              </label>
+              <select
+                id="correcao-medicamento"
+                value={medCorrecao}
+                onChange={(e) => setMedCorrecao(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+              >
+                <option value="">Escolher…</option>
+                {corrigiveis.map((item) => (
+                  <option key={item.medicamento} value={item.medicamento}>
+                    {nomeComDose(
+                      item.medicamento,
+                      dosePorMedicamento.get(item.medicamento.trim().toLowerCase()),
+                    )}{" "}
+                    — saldo {item.saldo !== null ? formatarNumero(item.saldo) : item.saldoCp} cp
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-[1fr_auto] items-end gap-2">
+              <div>
+                <label htmlFor="correcao-novo-saldo" className="text-sm font-semibold">
+                  Quantidade contada (cp)
+                </label>
+                <input
+                  id="correcao-novo-saldo"
+                  inputMode="decimal"
+                  value={novoSaldo}
+                  onChange={(e) => setNovoSaldo(e.target.value)}
+                  placeholder="Ex.: 42"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                />
+              </div>
+              <div className="rounded-xl bg-[var(--bg)] px-3 py-2.5 text-center">
+                <p className="text-xs font-semibold text-[var(--dim)]">diferença</p>
+                <p className="text-lg font-extrabold leading-tight" aria-live="polite">
+                  {diferencaCorrecao !== null
+                    ? `${diferencaCorrecao > 0 ? "+" : ""}${formatarNumero(diferencaCorrecao)} cp`
+                    : "— cp"}
+                </p>
+              </div>
+            </div>
+            {itemCorrecao && itemCorrecao.saldo !== null && novoSaldoNum !== null && novoSaldoNum >= 0 && (
+              <p className="text-sm font-medium" aria-live="polite">
+                {nomeComDose(
+                  itemCorrecao.medicamento,
+                  dosePorMedicamento.get(itemCorrecao.medicamento.trim().toLowerCase()),
+                )}
+                : saldo de {formatarNumero(itemCorrecao.saldo)} cp →{" "}
+                {formatarNumero(novoSaldoNum)} cp
+              </p>
+            )}
+            {erroCorrecao && (
+              <p className="text-sm font-medium text-[#a33b3b]">{erroCorrecao}</p>
+            )}
+            {sucessoCorrecao && (
+              <p className="text-sm font-medium text-[#2e7d4f]">{sucessoCorrecao}</p>
+            )}
+            <button
+              type="submit"
+              disabled={correcao.isPending}
+              className="w-full rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)] disabled:opacity-50"
+            >
+              {correcao.isPending ? "Corrigindo…" : "Confirmar correção"}
+            </button>
+          </form>
+        )}
+        {!corrigirExpandido && sucessoCorrecao && (
+          <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucessoCorrecao}</p>
+        )}
+      </section>
+
+        </>
+      )}
+      <section aria-label="Estoque por medicamento" className="rounded-[var(--radius)] bg-white p-5">
+        <h2 className="text-lg font-bold">O que acaba primeiro</h2>
+        {somenteLeitura && (
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            Somente leitura: registrar compra e corrigir saldo ficam com quem cuida.
+          </p>
+        )}
+        <ul className="mt-2 divide-y divide-[var(--border)]">
+          {itens.map((item) => (
+            <li key={item.medicamento} className="flex items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="font-semibold">
+                  {nomeComDose(
+                    item.medicamento,
+                    dosePorMedicamento.get(item.medicamento.trim().toLowerCase()),
+                  )}
+                </p>
+                <p className="text-sm text-[var(--dim)]">
+                  {item.dias === null
+                    ? "a conferir"
+                    : `saldo ${item.saldo !== null ? formatarNumero(item.saldo) : item.saldoCp} cp`}
+                </p>
+              </div>
+              <div className="shrink-0 text-right">
+                {item.dias !== null && (
+                  <p
+                    className={`text-xl font-extrabold ${
+                      item.dias <= 14 ? "text-[#a33b3b]" : ""
+                    }`}
+                  >
+                    {formatarNumero(item.dias)}{" "}
+                    <span className="text-sm font-semibold">{item.dias === 1 ? "dia" : "dias"}</span>
+                  </p>
+                )}
+                <div className="mt-0.5 flex flex-wrap justify-end gap-1">
+                  {item.dias !== null && item.dias <= 14 && (
+                    <span className="rounded-full bg-[#fbe3e3] px-2 py-0.5 text-xs font-bold text-[#a33b3b]">
+                      comprar
+                    </span>
+                  )}
+                  {item.dias === null && (
+                    <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+                      a conferir
+                    </span>
+                  )}
+                  {controladoPorMedicamento.get(item.medicamento.trim().toLowerCase()) && (
+                    <span className="rounded-full bg-[#ede9fe] px-2 py-0.5 text-xs font-bold text-[#5b21b6]">
+                      controlado
+                    </span>
+                  )}
+                  <SeloSus
+                    med={cadastroPorMedicamento.get(
+                      item.medicamento.trim().toLowerCase(),
+                    )}
+                  />
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+interface ArquivoReceita {
+  dataBase64: string;
+  mimeType: string;
+  nomeArquivo: string;
+  previewUrl: string | null;
+  // Só para leitura automática (preencher os campos): as páginas do PDF
+  // renderizadas como imagem. O arquivo salvo no Drive continua sendo o
+  // PDF original.
+  paginasLeitura?: { dataBase64: string; mimeType: "image/jpeg" }[];
+  leituraFalhou?: boolean;
+}
+
+async function imagemParaJpeg(
+  fonte: ImageBitmap | HTMLImageElement,
+  largura: number,
+  altura: number,
+): Promise<{ blob: Blob; dataBase64: string }> {
+  const escala = Math.min(1, 1600 / Math.max(largura, altura));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(largura * escala));
+  canvas.height = Math.max(1, Math.round(altura * escala));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(fonte, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, "image/jpeg", 0.85),
+  );
+  if (!blob) throw new Error("canvas");
+  const { dataBase64 } = await fileToBase64(
+    new File([blob], "pagina.jpg", { type: "image/jpeg" }),
+  );
+  return { blob, dataBase64 };
+}
+
+// PDF de receita/requisição (digital ou escaneado): renderiza
+// até 4 páginas como imagem no aparelho, com o visualizador de PDF do SDK
+// montado fora da tela, para a leitura preencher os campos. Se não der,
+// marca leituraFalhou e os campos são preenchidos à mão — o PDF original
+// segue anexado do mesmo jeito.
+async function capturarPaginasPdf(
+  arquivo: File,
+): Promise<{ blob: Blob; dataBase64: string }[]> {
+  const url = URL.createObjectURL(arquivo);
+  const recipiente = document.createElement("div");
+  recipiente.style.cssText =
+    "position:fixed;left:-10000px;top:0;width:900px;visibility:hidden;pointer-events:none;";
+  document.body.appendChild(recipiente);
+  const raiz = createRoot(recipiente);
+  const esperar = (ms: number) =>
+    new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    raiz.render(
+      <PdfViewer
+        src={url}
+        ariaLabel="PDF enviado para leitura"
+        labels={{
+          loading: "Carregando PDF…",
+          loadError: "erro ao abrir o PDF",
+          pageError: "erro ao abrir a página",
+          previousPage: "Anterior",
+          nextPage: "Próxima",
+          pageIndicator: (pagina, total) => `página ${pagina} de ${total}`,
+          navigationAriaLabel: "Páginas do PDF",
+          pageAriaLabel: (pagina, total) => `Página ${pagina} de ${total}`,
+        }}
+      />,
+    );
+    const paginas: { blob: Blob; dataBase64: string }[] = [];
+    let totalPaginas = 1;
+    for (let pagina = 1; pagina <= 4; pagina++) {
+      let canvas: HTMLCanvasElement | null = null;
+      const limite = Date.now() + 20000;
+      while (Date.now() < limite) {
+        if (recipiente.querySelector('[role="alert"]')) {
+          throw new Error("pdf");
+        }
+        const indicador = recipiente.textContent?.match(
+          /página (\d+) de (\d+)/,
+        );
+        if (indicador) totalPaginas = Number(indicador[2]);
+        const atual = recipiente.querySelector("canvas");
+        const paginaMostrada = indicador ? Number(indicador[1]) : 1;
+        if (
+          atual &&
+          atual.width > 10 &&
+          atual.getAttribute("aria-busy") === "false" &&
+          paginaMostrada === pagina
+        ) {
+          canvas = atual;
+          break;
+        }
+        await esperar(100);
+      }
+      if (!canvas) throw new Error("pdf");
+      await esperar(150);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", 0.9),
+      );
+      if (!blob) throw new Error("pdf");
+      const bitmap = await createImageBitmap(blob);
+      paginas.push(await imagemParaJpeg(bitmap, bitmap.width, bitmap.height));
+      if (pagina >= totalPaginas) break;
+      const proxima = Array.from(recipiente.querySelectorAll("button")).find(
+        (b) => b.textContent === "Próxima",
+      );
+      if (!proxima) break;
+      proxima.click();
+    }
+    if (paginas.length === 0) throw new Error("pdf");
+    return paginas;
+  } finally {
+    raiz.unmount();
+    recipiente.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function prepararPdfParaLeitura(
+  arquivo: File,
+  base: ArquivoReceita,
+): Promise<ArquivoReceita> {
+  try {
+    const paginas = await capturarPaginasPdf(arquivo);
+    const primeira = paginas[0];
+    if (!primeira) return { ...base, leituraFalhou: true };
+    return {
+      ...base,
+      previewUrl: URL.createObjectURL(primeira.blob),
+      paginasLeitura: paginas.map((pagina) => ({
+        dataBase64: pagina.dataBase64,
+        mimeType: "image/jpeg" as const,
+      })),
+    };
+  } catch {
+    return { ...base, leituraFalhou: true };
+  }
+}
+
+async function prepararArquivo(
+  arquivo: File,
+  lerDocumento = false,
+): Promise<ArquivoReceita> {
+  if (arquivo.type.startsWith("image/")) {
+    // Reduz a foto para JPEG (máx. 1600px): lê melhor e sobe mais rápido.
+    const bitmap = await createImageBitmap(arquivo);
+    const escala = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * escala);
+    canvas.height = Math.round(bitmap.height * escala);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("canvas");
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.85),
+    );
+    if (!blob) throw new Error("canvas");
+    const { dataBase64 } = await fileToBase64(
+      new File([blob], "receita.jpg", { type: "image/jpeg" }),
+    );
+    return {
+      dataBase64,
+      mimeType: "image/jpeg",
+      nomeArquivo: arquivo.name.replace(/\.[^.]+$/, "") + ".jpg",
+      previewUrl: URL.createObjectURL(blob),
+    };
+  }
+  const { dataBase64, mimeType } = await fileToBase64(arquivo);
+  const base: ArquivoReceita = {
+    dataBase64,
+    mimeType: mimeType || arquivo.type,
+    nomeArquivo: arquivo.name,
+    previewUrl: null,
+  };
+  const ehPdf =
+    base.mimeType === "application/pdf" ||
+    arquivo.name.toLowerCase().endsWith(".pdf");
+  if (ehPdf && lerDocumento) {
+    return prepararPdfParaLeitura(arquivo, {
+      ...base,
+      mimeType: "application/pdf",
+    });
+  }
+  return base;
+}
+
+function Receitas({
+  dados,
+  acompanharOperacao,
+}: {
+  dados: Snapshot;
+  acompanharOperacao: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const agora = agoraSP();
+  const [confirmando, setConfirmando] = useState<string | null>(null);
+  const [sucesso, setSucesso] = useState("");
+  const [erro, setErro] = useState("");
+
+  // Lançar receita: com foto/arquivo ou manualmente (sem foto, só os dados).
+  const [expandido, setExpandido] = useState(false);
+  const [modo, setModo] = useState<"foto" | "manual">("foto");
+  // Tipo da receita: nenhuma opção vem pré-selecionada — quem cuida escolhe
+  // impressa (médico prescreve no consultório) ou digital (médico envia pelo Memed ou CRM).
+  // No modo foto/arquivo, os botões de enviar arquivo/tirar foto só aparecem
+  // depois dessa escolha.
+  const [tipoReceita, setTipoReceita] = useState<TipoReceita | null>(null);
+  const [arquivo, setArquivo] = useState<ArquivoReceita | null>(null);
+  const [lendo, setLendo] = useState(false);
+  const [avisoLeitura, setAvisoLeitura] = useState("");
+  const [medReceita, setMedReceita] = useState("");
+  const [emissao, setEmissao] = useState(""); // aaaa-mm-dd (input date)
+  const [validade, setValidade] = useState("27");
+  const [medico, setMedico] = useState("");
+  const [segundaVia, setSegundaVia] = useState(false);
+  const [erroReceita, setErroReceita] = useState("");
+
+  const cadastroPorNome = new Map(
+    dados.medicacoes.map((m) => [m.medicamento.trim().toLowerCase(), m]),
+  );
+  // Placeholder "sem registro" some quando já há receita registrada do
+  // mesmo medicamento (que já tem receita cadastrada).
+  const itens = dados.receitas
+    .filter(
+      (r) =>
+        receitaRegistrada(r) ||
+        r.status.toLowerCase() === "encerrada" ||
+        !dados.receitas.some(
+          (outra) =>
+            outra.medicamento.trim().toLowerCase() ===
+              r.medicamento.trim().toLowerCase() &&
+            outra.status.toLowerCase() !== "encerrada" &&
+            receitaRegistrada(outra),
+        ),
+    )
+    .map((r) => {
+      const vence = parseDataBR(r.venceEm);
+      return { ...r, vence, dias: vence ? diasEntre(agora.data, vence) : null };
+    })
+    .sort((a, b) => {
+      const encerradaA = a.status.toLowerCase() === "encerrada";
+      const encerradaB = b.status.toLowerCase() === "encerrada";
+      if (encerradaA !== encerradaB) return encerradaA ? 1 : -1;
+      if (a.dias === null && b.dias === null) return a.medicamento.localeCompare(b.medicamento);
+      if (a.dias === null) return 1;
+      if (b.dias === null) return -1;
+      return a.dias - b.dias;
+    });
+
+  const encerrar = useMutation({
+    mutationFn: (args: { medicamento: string; dataEmissao: string; medico: string }) =>
+      api.encerrarReceita(args),
+    onSuccess: (_r, args) => {
+      acompanharOperacao();
+      setSucesso(`Encerrando a receita de ${args.medicamento} na planilha…`);
+      setConfirmando(null);
+      setErro("");
+    },
+    onError: () => setErro("Não consegui encerrar a receita. Tente de novo."),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  const confirmar = useMutation({
+    mutationFn: (args: {
+      medicamento: string;
+      dataEmissao: string;
+      validadeDias: number;
+      medico: string;
+      segundaVia: boolean;
+      tipo: TipoReceita;
+      dataBase64?: string;
+      mimeType?: string;
+      nomeArquivo?: string;
+    }) => api.confirmarReceita(args),
+    onSuccess: (r, args) => {
+      acompanharOperacao();
+      setSucesso(
+        args.dataBase64
+          ? `Receita ${args.tipo} de ${args.medicamento} confirmada: salvando o arquivo na pasta Receitas de ${CONFIG_PUBLICA.nomeQuemToma} no Drive e lançando na planilha (vence em ${r.venceEm})…`
+          : `Receita ${args.tipo} de ${args.medicamento} confirmada: lançando na planilha (vence em ${r.venceEm})${args.tipo === "impressa" ? " — levar o papel na hora da compra" : ""}…`,
+      );
+      setArquivo(null);
+      setMedReceita("");
+      setEmissao("");
+      setValidade("27");
+      setMedico("");
+      setSegundaVia(false);
+      setTipoReceita(null);
+      setAvisoLeitura("");
+      setErroReceita("");
+      setExpandido(false);
+    },
+    onError: () =>
+      setErroReceita("Não consegui lançar a receita. Confira e tente de novo."),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  async function aoEscolherArquivo(arquivoEscolhido: File | undefined) {
+    if (!arquivoEscolhido) return;
+    setErroReceita("");
+    setSucesso("");
+    if (arquivoEscolhido.size > 8 * 1024 * 1024) {
+      setErroReceita("Arquivo muito grande (máximo 8 MB). Tente uma foto menor.");
+      return;
+    }
+    setLendo(true);
+    setAvisoLeitura("Lendo a receita…");
+    try {
+      const preparado = await prepararArquivo(arquivoEscolhido, true);
+      setArquivo(preparado);
+      if (preparado.leituraFalhou) {
+        setAvisoLeitura(
+          "Não consegui ler este PDF automaticamente. O arquivo fica anexado do mesmo jeito — preencha os dados abaixo e confirme.",
+        );
+        return;
+      }
+      const leitura = await api.lerReceita({
+        dataBase64: preparado.dataBase64,
+        mimeType: preparado.mimeType,
+        nomeArquivo: preparado.nomeArquivo,
+        ...(preparado.paginasLeitura
+          ? { paginas: preparado.paginasLeitura }
+          : {}),
+      });
+      if (leitura.medicamento) {
+        const cadastrado = dados.medicacoes.find(
+          (m) => m.medicamento.toLowerCase() === leitura.medicamento.toLowerCase(),
+        );
+        aoEscolherMedicamentoReceita(cadastrado?.medicamento ?? "");
+      }
+      const emissaoLida = parseDataBR(leitura.dataEmissao);
+      if (emissaoLida) {
+        setEmissao(
+          `${emissaoLida.getFullYear()}-${String(emissaoLida.getMonth() + 1).padStart(2, "0")}-${String(emissaoLida.getDate()).padStart(2, "0")}`,
+        );
+      }
+      if (leitura.validadeDias) setValidade(String(leitura.validadeDias));
+      if (leitura.medico) setMedico(leitura.medico);
+      const medicamentoNaoCadastrado =
+        leitura.medicamento &&
+        !dados.medicacoes.some(
+          (m) =>
+            m.medicamento.toLowerCase() === leitura.medicamento.toLowerCase(),
+        )
+          ? `Li "${leitura.medicamento}", que não bate com o cadastro. Escolha o medicamento abaixo. `
+          : "";
+      if (leitura.lido && leitura.confianca === "alta" && !leitura.observacao) {
+        setAvisoLeitura(
+          `${medicamentoNaoCadastrado}Li os dados da receita. Confira abaixo e confirme para salvar.`,
+        );
+      } else if (leitura.observacao) {
+        setAvisoLeitura(
+          `${medicamentoNaoCadastrado}Confira com atenção: ${leitura.observacao}`,
+        );
+      } else if (leitura.lido) {
+        setAvisoLeitura(
+          `${medicamentoNaoCadastrado}Confira os dados lidos abaixo antes de confirmar.`,
+        );
+      }
+    } catch {
+      setErroReceita("Não consegui abrir esse arquivo. Tente outra foto ou arquivo.");
+      setAvisoLeitura("");
+    } finally {
+      setLendo(false);
+    }
+  }
+
+  const validadeNum = numeroPt(validade);
+  const emissaoData = emissao ? new Date(`${emissao}T00:00:00`) : null;
+  const venceCalculado =
+    emissaoData && validadeNum !== null && validadeNum > 0
+      ? new Date(emissaoData.getTime() + validadeNum * 86400000)
+      : null;
+
+  function confirmarLancamento(evento: React.FormEvent) {
+    evento.preventDefault();
+    if (!tipoReceita) {
+      setErroReceita("Escolha o tipo da receita: impressa ou digital.");
+      return;
+    }
+    if (modo === "foto" && !arquivo) {
+      setErroReceita("Envie o arquivo ou tire uma foto da receita primeiro.");
+      return;
+    }
+    if (!medReceita) {
+      setErroReceita("Escolha o medicamento da receita.");
+      return;
+    }
+    if (!emissaoData) {
+      setErroReceita("Informe a data de emissão da receita.");
+      return;
+    }
+    if (modo === "manual" && !medico.trim()) {
+      setErroReceita("Informe o médico que emitiu a receita.");
+      return;
+    }
+    if (validadeNum === null || validadeNum <= 0 || !Number.isInteger(validadeNum)) {
+      setErroReceita("Informe a validade da receita em dias.");
+      return;
+    }
+    const dataEmissao = `${String(emissaoData.getDate()).padStart(2, "0")}/${String(emissaoData.getMonth() + 1).padStart(2, "0")}/${emissaoData.getFullYear()}`;
+    confirmar.mutate({
+      medicamento: medReceita,
+      dataEmissao,
+      validadeDias: validadeNum,
+      medico: medico.trim(),
+      segundaVia,
+      tipo: tipoReceita,
+      ...(modo === "foto" && arquivo
+        ? {
+            dataBase64: arquivo.dataBase64,
+            mimeType: arquivo.mimeType,
+            nomeArquivo: arquivo.nomeArquivo,
+          }
+        : {}),
+    });
+  }
+
+  // Medicamento do SUS: validade sugerida pela receita do processo
+  // (mensal = 30 dias; semestral = meses do processo × 30). Continua
+  // editável antes de confirmar.
+  function aoEscolherMedicamentoReceita(nome: string) {
+    setMedReceita(nome);
+    const med = cadastroPorNome.get(nome.trim().toLowerCase());
+    if (ehSus(med)) {
+      setValidade(
+        receitaSusTipo(med) === "mensal"
+          ? "30"
+          : String(processoSusMeses(med) * 30),
+      );
+    }
+  }
+
+  const controlados = dados.medicacoes.filter(
+    (m) => m.status.toLowerCase() === "ativo" && m.controlado.toLowerCase() === "sim",
+  );
+  const outrosAtivos = dados.medicacoes.filter(
+    (m) => m.status.toLowerCase() === "ativo" && m.controlado.toLowerCase() !== "sim",
+  );
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-[var(--radius)] bg-white p-5">
+        <button
+          type="button"
+          aria-expanded={expandido}
+          onClick={() => setExpandido((v) => !v)}
+          className="flex w-full items-center justify-between gap-3 text-left"
+        >
+          <span className="text-lg font-bold">🧾 Lançar receita</span>
+          <span aria-hidden="true" className="text-xl font-bold text-[var(--accent-strong)]">
+            {expandido ? "▾" : "▸"}
+          </span>
+        </button>
+        {expandido && (
+          <form onSubmit={confirmarLancamento} className="mt-3 space-y-3">
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Como lançar a receita">
+              <button
+                type="button"
+                aria-pressed={modo === "foto"}
+                onClick={() => {
+                  setModo("foto");
+                  setTipoReceita(null);
+                }}
+                className={`rounded-full py-2.5 font-bold ${
+                  modo === "foto"
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "bg-[var(--bg)] text-[var(--dim)]"
+                }`}
+              >
+                📷 Com foto/arquivo
+              </button>
+              <button
+                type="button"
+                aria-pressed={modo === "manual"}
+                onClick={() => {
+                  setModo("manual");
+                  setTipoReceita(null);
+                  setArquivo(null);
+                  setAvisoLeitura("");
+                  setErroReceita("");
+                }}
+                className={`rounded-full py-2.5 font-bold ${
+                  modo === "manual"
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "bg-[var(--bg)] text-[var(--dim)]"
+                }`}
+              >
+                ✍️ Manual (sem foto)
+              </button>
+            </div>
+            <div>
+              <p className="text-sm font-semibold">Tipo da receita</p>
+              <div
+                className="mt-1 grid grid-cols-2 gap-2"
+                role="group"
+                aria-label="Tipo da receita"
+              >
+                <button
+                  type="button"
+                  aria-pressed={tipoReceita === "impressa"}
+                  onClick={() => setTipoReceita("impressa")}
+                  className={`rounded-full py-2.5 font-bold ${
+                    tipoReceita === "impressa"
+                      ? "bg-[#ffedd5] text-[#9a3412] ring-2 ring-[#9a3412]"
+                      : "bg-[var(--bg)] text-[var(--dim)]"
+                  }`}
+                >
+                  🖨️ Impressa (papel)
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={tipoReceita === "digital"}
+                  onClick={() => setTipoReceita("digital")}
+                  className={`rounded-full py-2.5 font-bold ${
+                    tipoReceita === "digital"
+                      ? "bg-[#dbeafe] text-[#1e40af] ring-2 ring-[#1e40af]"
+                      : "bg-[var(--bg)] text-[var(--dim)]"
+                  }`}
+                >
+                  📱 Digital (Memed/CRM)
+                </button>
+              </div>
+              <p className="mt-1.5 text-sm text-[var(--dim)]" aria-live="polite">
+                {tipoReceita === null
+                  ? modo === "foto"
+                    ? "Escolha o tipo da receita para liberar o envio do arquivo ou a foto."
+                    : "Escolha o tipo da receita para continuar."
+                  : tipoReceita === "impressa"
+                    ? modo === "foto"
+                      ? "Receita que o médico prescreve no consultório: leve o papel na hora da compra. A foto fica como cópia de referência na pasta de receitas do Drive."
+                      : "Receita que o médico prescreve no consultório: leve o papel na hora da compra. Fica identificada como impressa na lista."
+                    : modo === "foto"
+                    ? `Receita digital: o médico envia pelo sistema Memed ou CRM. O arquivo fica salvo na pasta Receitas de ${CONFIG_PUBLICA.nomeQuemToma}, dentro da pasta do projeto no Drive, e dá para visualizar ou baixar aqui na lista.`
+                    : "Receita digital: o médico envia pelo sistema Memed ou CRM. Lançada sem arquivo, fica identificada como digital, mas sem nada para baixar. Para guardar o arquivo, use “Com foto/arquivo”."}
+              </p>
+            </div>
+            {modo === "foto" && tipoReceita !== null && (
+            <div className="grid grid-cols-2 gap-2">
+              <label className="cursor-pointer rounded-full bg-[var(--accent)] py-3 text-center font-bold text-[var(--on-accent)]">
+                📎 Enviar arquivo
+                <input
+                  type="file"
+                  accept="image/*,application/pdf"
+                  className="sr-only"
+                  aria-label="Enviar arquivo da receita"
+                  onChange={(e) => void aoEscolherArquivo(e.target.files?.[0])}
+                />
+              </label>
+              <label className="cursor-pointer rounded-full bg-[var(--accent)] py-3 text-center font-bold text-[var(--on-accent)]">
+                📷 Tirar foto
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="sr-only"
+                  aria-label="Tirar foto da receita"
+                  onChange={(e) => void aoEscolherArquivo(e.target.files?.[0])}
+                />
+              </label>
+            </div>
+            )}
+            {modo === "manual" && (
+              <p className="text-sm text-[var(--dim)]">
+                Sem foto: escolha o medicamento da lista, informe a data de emissão e o
+                médico. Pode lançar outra receita do mesmo medicamento, de outro médico —
+                cada uma fica registrada separada.
+              </p>
+            )}
+            {arquivo?.previewUrl && (
+              <img
+                src={arquivo.previewUrl}
+                alt="Prévia da receita enviada"
+                className="max-h-64 w-full rounded-xl object-contain ring-1 ring-[var(--border)]"
+              />
+            )}
+            {arquivo && !arquivo.previewUrl && (
+              <p className="text-sm font-medium">📄 {arquivo.nomeArquivo}</p>
+            )}
+            {avisoLeitura && (
+              <p className="rounded-xl bg-[var(--bg)] px-3 py-2 text-sm font-medium" aria-live="polite">
+                {lendo ? "⏳ " : "👀 "}
+                {avisoLeitura}
+              </p>
+            )}
+            {(modo === "manual" || arquivo) && (
+              <>
+                <div>
+                  <label htmlFor="receita-medicamento" className="text-sm font-semibold">
+                    Medicamento
+                  </label>
+                  <select
+                    id="receita-medicamento"
+                    value={medReceita}
+                    onChange={(e) => aoEscolherMedicamentoReceita(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                  >
+                    <option value="">Escolher…</option>
+                    {controlados.map((m) => (
+                      <option key={m.medicamento} value={m.medicamento}>
+                        {m.medicamento}
+                      </option>
+                    ))}
+                    {outrosAtivos.map((m) => (
+                      <option key={m.medicamento} value={m.medicamento}>
+                        {m.medicamento}
+                      </option>
+                    ))}
+                  </select>
+                  {(() => {
+                    const med = cadastroPorNome.get(
+                      medReceita.trim().toLowerCase(),
+                    );
+                    if (!ehSus(med) || !med) return null;
+                    return (
+                      <p className="mt-1.5 text-sm text-[var(--dim)]">
+                        🏥 {med.medicamento} é Medicamento SUS (retirar no SUS): processo de{" "}
+                        {processoSusMeses(med)} meses, receita{" "}
+                        {receitaSusTipo(med)}. A validade abaixo já veio
+                        ajustada e o vencimento do processo é atualizado ao
+                        confirmar.
+                      </p>
+                    );
+                  })()}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="receita-emissao" className="text-sm font-semibold">
+                      Data de emissão
+                    </label>
+                    <input
+                      id="receita-emissao"
+                      type="date"
+                      value={emissao}
+                      onChange={(e) => setEmissao(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="receita-validade" className="text-sm font-semibold">
+                      Validade (dias)
+                    </label>
+                    <input
+                      id="receita-validade"
+                      inputMode="numeric"
+                      value={validade}
+                      onChange={(e) => setValidade(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                    />
+                  </div>
+                </div>
+                {venceCalculado && (
+                  <p className="text-sm text-[var(--dim)]">
+                    Vence em{" "}
+                    <strong className="text-[var(--text)]">
+                      {venceCalculado.toLocaleDateString("pt-BR")}
+                    </strong>{" "}
+                    (emissão + {validadeNum} dias)
+                  </p>
+                )}
+                <div>
+                  <label htmlFor="receita-medico" className="text-sm font-semibold">
+                    Médico{modo === "foto" ? " (opcional)" : ""}
+                  </label>
+                  <input
+                    id="receita-medico"
+                    {...FIELDS.confirmarReceita.medico}
+                    value={medico}
+                    onChange={(e) => setMedico(e.target.value)}
+                    placeholder="Ex.: Dra. Ana Souza"
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                  />
+                </div>
+                <label
+                  htmlFor="receita-segunda-via"
+                  className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--bg)] px-3 py-3"
+                >
+                  <input
+                    id="receita-segunda-via"
+                    type="checkbox"
+                    checked={segundaVia}
+                    onChange={(e) => setSegundaVia(e.target.checked)}
+                    className="mt-1 h-5 w-5 shrink-0 accent-[#c2436f]"
+                  />
+                  <span>
+                    <span className="font-semibold">Segunda via</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      Já usei esta receita e fiquei com a segunda via — como não está
+                      escrito “segunda via”, consigo comprar de novo com ela.
+                    </span>
+                  </span>
+                </label>
+                {erroReceita && (
+                  <p className="text-sm font-medium text-[#a33b3b]">{erroReceita}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={confirmar.isPending || lendo}
+                  className="w-full rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)] disabled:opacity-50"
+                >
+                  {confirmar.isPending
+                    ? "Salvando…"
+                    : modo === "manual"
+                      ? "Confirmar lançamento manual"
+                      : "Confirmar e salvar receita"}
+                </button>
+                <p className="text-sm text-[var(--dim)]">
+                  {modo === "manual"
+                    ? "Ao confirmar, os dados entram na planilha como uma receita nova, sem apagar as outras do mesmo medicamento."
+                    : `Ao confirmar, o arquivo vai para a pasta Receitas de ${CONFIG_PUBLICA.nomeQuemToma} no Drive (dentro da pasta do projeto) e os dados entram na planilha.`}
+                </p>
+              </>
+            )}
+            {modo === "foto" && !arquivo && erroReceita && (
+              <p className="text-sm font-medium text-[#a33b3b]">{erroReceita}</p>
+            )}
+          </form>
+        )}
+      </section>
+
+      <CadastroSus dados={dados} acompanharOperacao={acompanharOperacao} />
+
+      <section aria-label="Receitas de controlados" className="rounded-[var(--radius)] bg-white p-5">
+        <h2 className="text-lg font-bold">Receitas de controlados</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          🖨️ <strong>Impressa:</strong> receita que o médico prescreve no consultório —
+          levar o papel na hora da compra. 📱 <strong>Digital:</strong> o médico envia
+          pelo sistema Memed ou CRM; o arquivo fica salvo na pasta Receitas de{" "}
+          {CONFIG_PUBLICA.nomeQuemToma}, dentro da pasta do projeto no Drive — dá para
+          visualizar ou baixar
+          aqui.
+        </p>
+        {sucesso && <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucesso}</p>}
+        {erro && <p className="mt-2 text-sm font-medium text-[#a33b3b]">{erro}</p>}
+        <ul className="mt-2 divide-y divide-[var(--border)]">
+          {itens.map((r, indice) => {
+            const encerrada = r.status.toLowerCase() === "encerrada";
+            const vencida = !encerrada && r.dias !== null && r.dias < 0;
+            const linkArquivo = linkArquivoReceita(r);
+            const ehSegundaVia = r.segundaVia.trim().toLowerCase() === "sim";
+            // Pode haver várias receitas do mesmo medicamento.
+            const idReceita = `${r.medicamento}-${r.dataEmissao}-${r.medico}-${indice}`;
+            return (
+              <li key={idReceita} className={`py-3 ${encerrada ? "opacity-50" : ""}`}>
+                <p className="font-semibold">{r.medicamento}</p>
+                <p className="text-sm text-[var(--dim)]">
+                  {r.dataEmissao
+                    ? `emitida em ${r.dataEmissao}${r.validadeDias ? ` · validade ${r.validadeDias} dias` : ""}${r.venceEm ? ` · vence em ${r.venceEm}` : ""}`
+                    : "sem registro de emissão"}
+                </p>
+                {r.medico && (
+                  <p className="text-sm text-[var(--dim)]">Médico: {r.medico}</p>
+                )}
+                {(() => {
+                  const med = cadastroPorNome.get(
+                    r.medicamento.trim().toLowerCase(),
+                  );
+                  if (!ehSus(med) || !med) return null;
+                  const venceProcesso = processoSusVence(med, dados.receitas);
+                  return (
+                    <p className="text-sm text-[var(--dim)]">
+                      🏥 Medicamento SUS · processo de {processoSusMeses(med)}{" "}
+                      meses · receita {receitaSusTipo(med)}
+                      {receitaSusTipo(med) === "semestral" && venceProcesso
+                        ? ` · processo vence em ${rotuloMesAno(venceProcesso)}, levar nova receita em ${rotuloMesAno(somarMeses(venceProcesso, 1))}`
+                        : receitaSusTipo(med) === "mensal"
+                          ? " · levar uma receita todo mês"
+                          : ""}
+                    </p>
+                  );
+                })()}
+                {r.status && !encerrada && (
+                  <p className="text-sm text-[var(--dim)]">{r.status}</p>
+                )}
+                {r.observacao && <p className="text-sm text-[var(--dim)]">{r.observacao}</p>}
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {(() => {
+                    const med = cadastroPorNome.get(
+                      r.medicamento.trim().toLowerCase(),
+                    );
+                    const venceProcesso =
+                      ehSus(med) && med && receitaSusTipo(med) === "semestral"
+                        ? processoSusVence(med, dados.receitas)
+                        : null;
+                    const processoVigente =
+                      venceProcesso !== null &&
+                      new Date(
+                        agora.data.getFullYear(),
+                        agora.data.getMonth(),
+                        1,
+                      ).getTime() < venceProcesso.getTime();
+                    return (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                          encerrada
+                            ? "bg-[var(--bg)] text-[var(--dim)]"
+                            : processoVigente
+                              ? "bg-[#e2f2e7] text-[#2e7d4f]"
+                              : r.dias === null || r.dias <= 10
+                                ? "bg-[#fbe3e3] text-[#a33b3b]"
+                                : "bg-[#e2f2e7] text-[#2e7d4f]"
+                        }`}
+                      >
+                        {encerrada
+                          ? "encerrada"
+                          : processoVigente && venceProcesso
+                            ? `processo SUS vigente · vence em ${rotuloMesAno(venceProcesso)}`
+                            : r.dias === null
+                              ? "sem registro"
+                              : r.dias < 0
+                                ? `vencida há ${-r.dias}d`
+                                : r.dias === 0
+                                  ? "vence hoje"
+                                  : `vence em ${r.dias}d`}
+                      </span>
+                    );
+                  })()}
+                  <SeloSus
+                    med={cadastroPorNome.get(r.medicamento.trim().toLowerCase())}
+                  />
+                  <SeloTipoReceita receita={r} />
+                  {ehSegundaVia && (
+                    <span className="rounded-full bg-[#fef3c7] px-2 py-0.5 text-xs font-bold text-[#92400e]">
+                      2ª via
+                    </span>
+                  )}
+                </div>
+                {linkArquivo && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <a
+                      href={linkArquivo}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={`Visualizar a receita de ${r.medicamento}`}
+                      className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]"
+                    >
+                      👁️ Visualizar
+                    </a>
+                    <a
+                      href={linkDownloadDrive(linkArquivo)}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={`Baixar a receita de ${r.medicamento}`}
+                      className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
+                    >
+                      ⬇️ Baixar
+                    </a>
+                  </div>
+                )}
+                {vencida &&
+                  (confirmando === idReceita ? (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={encerrar.isPending}
+                        onClick={() =>
+                          encerrar.mutate({
+                            medicamento: r.medicamento,
+                            dataEmissao: r.dataEmissao,
+                            medico: r.medico,
+                          })
+                        }
+                        className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)] disabled:opacity-50"
+                      >
+                        {encerrar.isPending ? "Encerrando…" : `Confirmar encerramento`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmando(null)}
+                        className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-semibold"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmando(idReceita)}
+                      className="mt-2 rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
+                    >
+                      Encerrar receita vencida
+                    </button>
+                  ))}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+// Cadastro de Medicamentos SUS: processo em meses (padrão 6),
+// receita mensal ou semestral e mês em que o processo atual vence.
+// Grava nas colunas K-N da aba Medicações da planilha.
+function CadastroSus({
+  dados,
+  acompanharOperacao,
+}: {
+  dados: Snapshot;
+  acompanharOperacao: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [expandido, setExpandido] = useState(false);
+  const [medicamento, setMedicamento] = useState("");
+  const [sus, setSus] = useState(false);
+  const [processoMeses, setProcessoMeses] = useState("6");
+  const [receitaSus, setReceitaSus] = useState<"mensal" | "semestral">(
+    "semestral",
+  );
+  const [processoVence, setProcessoVence] = useState(""); // aaaa-mm
+  const [erro, setErro] = useState("");
+  const [sucesso, setSucesso] = useState("");
+
+  const ativos = dados.medicacoes.filter(
+    (m) => m.status.toLowerCase() === "ativo",
+  );
+  const doSus = ativos.filter((m) => ehSus(m));
+
+  function aoEscolher(nome: string) {
+    setMedicamento(nome);
+    setErro("");
+    setSucesso("");
+    const med = dados.medicacoes.find((m) => m.medicamento === nome);
+    setSus(ehSus(med));
+    setProcessoMeses(String(processoSusMeses(med)));
+    setReceitaSus(receitaSusTipo(med));
+    const vence = med ? parseMesAno(med.processoSusVenceEm) : null;
+    setProcessoVence(
+      vence
+        ? `${vence.getFullYear()}-${String(vence.getMonth() + 1).padStart(2, "0")}`
+        : "",
+    );
+  }
+
+  const salvar = useMutation({
+    mutationFn: (args: {
+      medicamento: string;
+      sus: boolean;
+      processoMeses: number;
+      receitaSus: "mensal" | "semestral";
+      processoVenceEm: string;
+    }) => api.configurarMedicamentoSus(args),
+    onSuccess: (_r, args) => {
+      acompanharOperacao();
+      setSucesso(
+        args.sus
+          ? `Cadastro do SUS de ${args.medicamento} a caminho da planilha: processo de ${args.processoMeses} meses, receita ${args.receitaSus}.`
+          : `${args.medicamento} marcado como não retirar no SUS na planilha.`,
+      );
+      setErro("");
+    },
+    onError: () =>
+      setErro("Não consegui salvar o cadastro do SUS. Tente de novo."),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  function enviar(evento: React.FormEvent) {
+    evento.preventDefault();
+    setSucesso("");
+    if (!medicamento) {
+      setErro("Escolha o medicamento.");
+      return;
+    }
+    const meses = numeroPt(processoMeses);
+    if (sus && (meses === null || meses <= 0 || !Number.isInteger(meses))) {
+      setErro("Informe de quantos meses é o processo (padrão: 6).");
+      return;
+    }
+    const vence = processoVence
+      ? `${processoVence.slice(5, 7)}/${processoVence.slice(0, 4)}`
+      : "";
+    salvar.mutate({
+      medicamento,
+      sus,
+      processoMeses: meses ?? 6,
+      receitaSus,
+      processoVenceEm: sus ? vence : "",
+    });
+  }
+
+  return (
+    <section className="rounded-[var(--radius)] bg-white p-5">
+      <button
+        type="button"
+        aria-expanded={expandido}
+        onClick={() => setExpandido((v) => !v)}
+        className="flex w-full items-center justify-between gap-3 text-left"
+      >
+        <span className="text-lg font-bold">🏥 Medicamentos SUS</span>
+        <span
+          aria-hidden="true"
+          className="text-xl font-bold text-[var(--accent-strong)]"
+        >
+          {expandido ? "▾" : "▸"}
+        </span>
+      </button>
+      {/* O resumo do processo dos Medicamentos SUS fica recolhido junto
+          com o restante das informações, só aparece ao expandir. */}
+      {expandido && doSus.length > 0 && (
+        <ul className="mt-3 space-y-1 text-sm">
+          {doSus.map((med) => {
+            const vence = processoSusVence(med, dados.receitas);
+            return (
+              <li key={med.medicamento}>
+                <strong>{med.medicamento}</strong> · processo de{" "}
+                {processoSusMeses(med)} meses · receita {receitaSusTipo(med)}
+                {receitaSusTipo(med) === "semestral" && vence
+                  ? ` · processo vence em ${rotuloMesAno(vence)} (nova receita em ${rotuloMesAno(somarMeses(vence, 1))})`
+                  : receitaSusTipo(med) === "mensal"
+                    ? " · levar uma receita todo mês"
+                    : ""}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {expandido && (
+        <form onSubmit={enviar} className="mt-3 space-y-3">
+          <p className="text-sm text-[var(--dim)]">
+            Para Medicamento SUS (retirar no SUS), informe de quantos meses é o
+            processo (padrão 6) e se a receita é mensal — uma por mês, como a
+            mensal — uma receita nova todo mês — ou semestral — uma receita
+            vale o processo inteiro. Na receita semestral, o aviso de renovação
+            aparece no mês em que o processo vence, para levar a nova
+            receita no mês seguinte.
+          </p>
+          <div>
+            <label htmlFor="sus-medicamento" className="text-sm font-semibold">
+              Medicamento
+            </label>
+            <select
+              id="sus-medicamento"
+              value={medicamento}
+              onChange={(e) => aoEscolher(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+            >
+              <option value="">Escolher…</option>
+              {ativos.map((m) => (
+                <option key={m.medicamento} value={m.medicamento}>
+                  {nomeComDose(m.medicamento, m.dose)}
+                  {ehSus(m) ? " · SUS" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <label
+            htmlFor="sus-retirar-no-sus"
+            className="flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--bg)] px-3 py-3"
+          >
+            <input
+              id="sus-retirar-no-sus"
+              type="checkbox"
+              aria-label="Retirar no SUS"
+              checked={sus}
+              onChange={(e) => setSus(e.target.checked)}
+              className="mt-1 h-5 w-5 shrink-0 accent-[#c2436f]"
+            />
+            <span>
+              <span className="font-semibold">Retirar no SUS</span>
+              <span className="block text-sm text-[var(--dim)]">
+                O medicamento é retirado pelo processo do SUS, com receita
+                entregue na renovação.
+              </span>
+            </span>
+          </label>
+          {sus && (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    htmlFor="sus-processo-meses"
+                    className="text-sm font-semibold"
+                  >
+                    Processo (meses)
+                  </label>
+                  <input
+                    id="sus-processo-meses"
+                    {...FIELDS.configurarMedicamentoSus.processoMeses}
+                    inputMode="numeric"
+                    value={processoMeses}
+                    onChange={(e) => setProcessoMeses(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="sus-processo-vence"
+                    className="text-sm font-semibold"
+                  >
+                    Processo vence em
+                  </label>
+                  <input
+                    id="sus-processo-vence"
+                    type="month"
+                    value={processoVence}
+                    onChange={(e) => setProcessoVence(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                  />
+                </div>
+              </div>
+              <div>
+                <p className="text-sm font-semibold">Receita do SUS</p>
+                <div
+                  className="mt-1 grid grid-cols-2 gap-2"
+                  role="group"
+                  aria-label="Receita do SUS: mensal ou semestral"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={receitaSus === "mensal"}
+                    onClick={() => setReceitaSus("mensal")}
+                    className={`rounded-full py-2.5 font-bold ${
+                      receitaSus === "mensal"
+                        ? "bg-[#dcfce7] text-[#166534] ring-2 ring-[#166534]"
+                        : "bg-[var(--bg)] text-[var(--dim)]"
+                    }`}
+                  >
+                    Mensal
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={receitaSus === "semestral"}
+                    onClick={() => setReceitaSus("semestral")}
+                    className={`rounded-full py-2.5 font-bold ${
+                      receitaSus === "semestral"
+                        ? "bg-[#dcfce7] text-[#166534] ring-2 ring-[#166534]"
+                        : "bg-[var(--bg)] text-[var(--dim)]"
+                    }`}
+                  >
+                    Semestral
+                  </button>
+                </div>
+                <p className="mt-1.5 text-sm text-[var(--dim)]" aria-live="polite">
+                  {receitaSus === "mensal"
+                    ? "Levar uma receita nova todo mês. O aviso aparece quando a receita do mês vence ou falta."
+                    : "Uma receita vale o processo inteiro. O aviso aparece a partir do mês em que o processo vence, para levar a nova receita no mês seguinte."}
+                </p>
+              </div>
+            </>
+          )}
+          {erro && <p className="text-sm font-medium text-[#a33b3b]">{erro}</p>}
+          {sucesso && (
+            <p className="text-sm font-medium text-[#2e7d4f]">{sucesso}</p>
+          )}
+          <button
+            type="submit"
+            disabled={salvar.isPending}
+            className="w-full rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)] disabled:opacity-50"
+          >
+            {salvar.isPending ? "Salvando…" : "Salvar cadastro do SUS"}
+          </button>
+        </form>
+      )}
+      {!expandido && sucesso && (
+        <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucesso}</p>
+      )}
+    </section>
+  );
+}
+
+// ---- Exames (requisições, aba Exames da planilha) ----
+// Cada cadastro é uma requisição, que pode pedir vários exames. Não é
+// agendado — é só chegar e ir — então o controle é status (pendente →
+// realizado/cancelado) + vencimento da requisição (solicitação + validade,
+// padrão 30 dias). Impressa: médico entrega no consultório, levar o papel
+// ao laboratório. Digital: médico envia pelo Memed ou CRM, arquivo na
+// pasta de exames do Drive. O resultado geralmente é consultado
+// no site do laboratório e salvo em PDF, também nessa pasta.
+function listaDeExames(exame: Exame): string[] {
+  return exame.exames
+    .split("\n")
+    .map((linha) => linha.trim())
+    .filter(Boolean);
+}
+
+function primeiroExame(exame: Exame): string {
+  const lista = listaDeExames(exame);
+  const primeiro = lista[0] ?? "Exames";
+  return lista.length > 1 ? `${primeiro} (+${lista.length - 1})` : primeiro;
+}
+
+function vencimentoExame(exame: Exame): Date | null {
+  const solicitacao = parseDataISO(exame.dataSolicitacao);
+  return solicitacao ? somarDias(solicitacao, exame.validadeDias) : null;
+}
+
+function SeloTipoExame({ exame }: { exame: Exame }) {
+  return exame.tipo === "impressa" ? (
+    <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
+      🖨️ impressa · levar o papel
+    </span>
+  ) : (
+    <span className="rounded-full bg-[#dbeafe] px-2 py-0.5 text-xs font-bold text-[#1e40af]">
+      📱 digital{exame.requisicaoLink ? " · arquivo no Drive" : " · sem arquivo"}
+    </span>
+  );
+}
+
+const classeInputExame =
+  "mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5";
+
+function Exames({
+  exames,
+  acompanharOperacao,
+}: {
+  exames: Exame[];
+  acompanharOperacao: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const agora = agoraSP();
+  const hojeISO = paraISO(agora.data);
+  const [sucesso, setSucesso] = useState("");
+  const [erro, setErro] = useState("");
+
+  // Cadastrar requisição: tipo sem pré-seleção (como nas receitas); o
+  // envio de arquivo/foto só aparece depois de escolher o tipo.
+  const [expandido, setExpandido] = useState(false);
+  const [tipo, setTipo] = useState<TipoReceita | null>(null);
+  const [arquivo, setArquivo] = useState<ArquivoReceita | null>(null);
+  const [lendo, setLendo] = useState(false);
+  const [avisoLeitura, setAvisoLeitura] = useState("");
+  const [medico, setMedico] = useState("");
+  const [dataSolicitacao, setDataSolicitacao] = useState(hojeISO);
+  const [validade, setValidade] = useState("30");
+  const [examesTexto, setExamesTexto] = useState("");
+  const [preparo, setPreparo] = useState("");
+  const [observacao, setObservacao] = useState("");
+  const [erroForm, setErroForm] = useState("");
+
+  const pendentes = exames
+    .filter((e) => e.status === "pendente")
+    .sort((a, b) => {
+      const va = vencimentoExame(a)?.getTime() ?? Infinity;
+      const vb = vencimentoExame(b)?.getTime() ?? Infinity;
+      return va - vb;
+    });
+  const realizados = exames
+    .filter((e) => e.status === "realizado")
+    .sort((a, b) =>
+      (b.dataRealizacao ?? b.dataSolicitacao).localeCompare(
+        a.dataRealizacao ?? a.dataSolicitacao,
+      ),
+    );
+  const cancelados = exames.filter((e) => e.status === "cancelado");
+
+  const cadastrar = useMutation({
+    mutationFn: (args: {
+      medico: string;
+      dataSolicitacao: string;
+      validadeDias: number;
+      tipo: TipoReceita;
+      exames: string;
+      preparo: string;
+      observacao: string;
+      dataBase64?: string;
+      mimeType?: string;
+      nomeArquivo?: string;
+    }) => api.cadastrarExame(args),
+    onSuccess: (r, args) => {
+      acompanharOperacao();
+      setSucesso(
+        `Registrando na planilha a requisição ${args.tipo} de ${args.medico} (vence em ${formatarDataISO(r.venceEm)})${
+          args.dataBase64
+            ? ` e salvando o arquivo na pasta Exames de ${CONFIG_PUBLICA.nomeQuemToma} no Drive…`
+            : "…"
+        } A lista atualiza aqui em instantes.`,
+      );
+      setErro("");
+      setTipo(null);
+      setArquivo(null);
+      setAvisoLeitura("");
+      setMedico("");
+      setDataSolicitacao(hojeISO);
+      setValidade("30");
+      setExamesTexto("");
+      setPreparo("");
+      setObservacao("");
+      setErroForm("");
+      setExpandido(false);
+    },
+    onError: (e) =>
+      setErroForm(
+        e instanceof Error
+          ? e.message
+          : "Não consegui cadastrar a requisição. Confira e tente de novo.",
+      ),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+
+  async function aoEscolherArquivo(arquivoEscolhido: File | undefined) {
+    if (!arquivoEscolhido) return;
+    setErroForm("");
+    setSucesso("");
+    if (arquivoEscolhido.size > 8 * 1024 * 1024) {
+      setErroForm("Arquivo muito grande (máximo 8 MB). Tente uma foto menor.");
+      return;
+    }
+    setLendo(true);
+    setAvisoLeitura("Lendo a requisição…");
+    try {
+      const preparado = await prepararArquivo(arquivoEscolhido, true);
+      setArquivo(preparado);
+      if (preparado.leituraFalhou) {
+        setAvisoLeitura(
+          "Não consegui ler este PDF automaticamente. O arquivo fica anexado do mesmo jeito — preencha os dados abaixo e confirme.",
+        );
+        return;
+      }
+      const leitura = await api.lerRequisicaoExame({
+        dataBase64: preparado.dataBase64,
+        mimeType: preparado.mimeType,
+        nomeArquivo: preparado.nomeArquivo,
+        ...(preparado.paginasLeitura
+          ? { paginas: preparado.paginasLeitura }
+          : {}),
+      });
+      if (leitura.medico) setMedico(leitura.medico);
+      const solicitacaoLida = parseDataBR(leitura.dataSolicitacao);
+      if (solicitacaoLida) setDataSolicitacao(paraISO(solicitacaoLida));
+      if (leitura.exames.length > 0) setExamesTexto(leitura.exames.join("\n"));
+      if (leitura.preparo) setPreparo(leitura.preparo);
+      if (leitura.lido && leitura.confianca === "alta" && !leitura.observacao) {
+        setAvisoLeitura("Li os dados da requisição. Confira abaixo e confirme para salvar.");
+      } else if (leitura.observacao) {
+        setAvisoLeitura(`Confira com atenção: ${leitura.observacao}`);
+      } else if (leitura.lido) {
+        setAvisoLeitura("Confira os dados lidos abaixo antes de confirmar.");
+      }
+    } catch {
+      setErroForm("Não consegui abrir esse arquivo. Tente outra foto ou arquivo.");
+      setAvisoLeitura("");
+    } finally {
+      setLendo(false);
+    }
+  }
+
+  const validadeNum = numeroPt(validade);
+  const solicitacaoData = dataSolicitacao
+    ? new Date(`${dataSolicitacao}T00:00:00`)
+    : null;
+  const venceCalculado =
+    solicitacaoData && validadeNum !== null && validadeNum > 0
+      ? somarDias(solicitacaoData, validadeNum)
+      : null;
+
+  function confirmarCadastro(evento: React.FormEvent) {
+    evento.preventDefault();
+    if (!tipo) {
+      setErroForm("Escolha o tipo da requisição: impressa ou digital.");
+      return;
+    }
+    if (!medico.trim()) {
+      setErroForm("Informe o médico que solicitou os exames.");
+      return;
+    }
+    if (!solicitacaoData) {
+      setErroForm("Informe a data da solicitação.");
+      return;
+    }
+    if (validadeNum === null || validadeNum <= 0 || !Number.isInteger(validadeNum)) {
+      setErroForm("Informe a validade da requisição em dias.");
+      return;
+    }
+    const lista = examesTexto
+      .split("\n")
+      .map((linha) => linha.trim())
+      .filter(Boolean);
+    if (lista.length === 0) {
+      setErroForm("Informe os exames pedidos, um por linha.");
+      return;
+    }
+    cadastrar.mutate({
+      medico: medico.trim(),
+      dataSolicitacao,
+      validadeDias: validadeNum,
+      tipo,
+      exames: lista.join("\n"),
+      preparo: preparo.trim(),
+      observacao: observacao.trim(),
+      ...(arquivo
+        ? {
+            dataBase64: arquivo.dataBase64,
+            mimeType: arquivo.mimeType,
+            nomeArquivo: arquivo.nomeArquivo,
+          }
+        : {}),
+    });
+  }
+
+  const secao = (titulo: string, itens: Exame[]) =>
+    itens.length > 0 ? (
+      <section
+        aria-label={titulo}
+        className="rounded-[var(--radius)] bg-white p-5"
+      >
+        <h2 className="text-lg font-bold">
+          {titulo}{" "}
+          <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+            {itens.length}
+          </span>
+        </h2>
+        <ul className="mt-1 divide-y divide-[var(--border)]">
+          {itens.map((exame) => (
+            <ExameItem
+              key={exame.id}
+              exame={exame}
+              acompanharOperacao={acompanharOperacao}
+            />
+          ))}
+        </ul>
+      </section>
+    ) : null;
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-[var(--radius)] bg-white p-5">
+        <button
+          type="button"
+          aria-expanded={expandido}
+          onClick={() => setExpandido((v) => !v)}
+          className="flex w-full items-center justify-between gap-3 rounded-full bg-[var(--accent)] px-5 py-3 text-left font-bold text-[var(--on-accent)]"
+        >
+          <span className="text-lg">➕ Cadastrar exame</span>
+          <span aria-hidden="true" className="text-xl">
+            {expandido ? "▾" : "▸"}
+          </span>
+        </button>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Sem agendamento: é só chegar e ir ao laboratório. A requisição vale{" "}
+          <strong>30 dias</strong> da solicitação (dá para ajustar). 🖨️{" "}
+          <strong>Impressa:</strong> o médico entrega no consultório, levar o papel. 📱{" "}
+          <strong>Digital:</strong> o médico envia pelo Memed ou CRM; o arquivo fica na
+          pasta Exames de {CONFIG_PUBLICA.nomeQuemToma}, dentro da pasta do projeto no Drive.
+        </p>
+        {expandido && (
+          <form onSubmit={confirmarCadastro} className="mt-3 space-y-3">
+            <div>
+              <p className="text-sm font-semibold">Tipo da requisição</p>
+              <div
+                className="mt-1 grid grid-cols-2 gap-2"
+                role="group"
+                aria-label="Tipo da requisição"
+              >
+                <button
+                  type="button"
+                  aria-pressed={tipo === "impressa"}
+                  onClick={() => setTipo("impressa")}
+                  className={`rounded-full py-2.5 font-bold ${
+                    tipo === "impressa"
+                      ? "bg-[#ffedd5] text-[#9a3412] ring-2 ring-[#9a3412]"
+                      : "bg-[var(--bg)] text-[var(--dim)]"
+                  }`}
+                >
+                  🖨️ Impressa (papel)
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={tipo === "digital"}
+                  onClick={() => setTipo("digital")}
+                  className={`rounded-full py-2.5 font-bold ${
+                    tipo === "digital"
+                      ? "bg-[#dbeafe] text-[#1e40af] ring-2 ring-[#1e40af]"
+                      : "bg-[var(--bg)] text-[var(--dim)]"
+                  }`}
+                >
+                  📱 Digital (Memed/CRM)
+                </button>
+              </div>
+              <p className="mt-1.5 text-sm text-[var(--dim)]" aria-live="polite">
+                {tipo === null
+                  ? "Escolha o tipo da requisição para continuar. A foto/arquivo é opcional."
+                  : tipo === "impressa"
+                    ? "Requisição que o médico entrega no consultório: leve o papel ao laboratório. A foto, se enviar, fica como cópia de referência na pasta de exames do Drive."
+                    : `Requisição digital: o médico envia pelo sistema Memed ou CRM. Envie o arquivo para ele ficar salvo na pasta Exames de ${CONFIG_PUBLICA.nomeQuemToma} no Drive, com visualizar/baixar aqui.`}
+              </p>
+            </div>
+            {tipo !== null && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="cursor-pointer rounded-full bg-[var(--accent)] py-3 text-center font-bold text-[var(--on-accent)]">
+                    📎 Enviar arquivo
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      className="sr-only"
+                      aria-label="Enviar arquivo da requisição de exames"
+                      onChange={(e) => void aoEscolherArquivo(e.target.files?.[0])}
+                    />
+                  </label>
+                  <label className="cursor-pointer rounded-full bg-[var(--accent)] py-3 text-center font-bold text-[var(--on-accent)]">
+                    📷 Tirar foto
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      className="sr-only"
+                      aria-label="Tirar foto da requisição de exames"
+                      onChange={(e) => void aoEscolherArquivo(e.target.files?.[0])}
+                    />
+                  </label>
+                </div>
+                {arquivo?.previewUrl && (
+                  <img
+                    src={arquivo.previewUrl}
+                    alt="Prévia da requisição de exames enviada"
+                    className="max-h-64 w-full rounded-xl object-contain ring-1 ring-[var(--border)]"
+                  />
+                )}
+                {arquivo && !arquivo.previewUrl && (
+                  <p className="text-sm font-medium">📄 {arquivo.nomeArquivo}</p>
+                )}
+                {avisoLeitura && (
+                  <p
+                    className="rounded-xl bg-[var(--bg)] px-3 py-2 text-sm font-medium"
+                    aria-live="polite"
+                  >
+                    {lendo ? "⏳ " : "👀 "}
+                    {avisoLeitura}
+                  </p>
+                )}
+                <div>
+                  <label htmlFor="exame-medico" className="text-sm font-semibold">
+                    Médico solicitante
+                  </label>
+                  <input
+                    id="exame-medico"
+                    {...FIELDS.cadastrarExame.medico}
+                    value={medico}
+                    onChange={(e) => setMedico(e.target.value)}
+                    placeholder="Ex.: Dra. Ana Souza"
+                    className={classeInputExame}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="exame-data" className="text-sm font-semibold">
+                      Data da solicitação
+                    </label>
+                    <input
+                      id="exame-data"
+                      type="date"
+                      value={dataSolicitacao}
+                      onChange={(e) => setDataSolicitacao(e.target.value)}
+                      className={classeInputExame}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="exame-validade" className="text-sm font-semibold">
+                      Validade (dias)
+                    </label>
+                    <input
+                      id="exame-validade"
+                      inputMode="numeric"
+                      value={validade}
+                      onChange={(e) => setValidade(e.target.value)}
+                      className={classeInputExame}
+                    />
+                  </div>
+                </div>
+                {venceCalculado && (
+                  <p className="text-sm text-[var(--dim)]">
+                    Requisição vence em{" "}
+                    <strong className="text-[var(--text)]">
+                      {venceCalculado.toLocaleDateString("pt-BR")}
+                    </strong>{" "}
+                    (solicitação + {validadeNum} dias)
+                  </p>
+                )}
+                <div>
+                  <label htmlFor="exame-lista" className="text-sm font-semibold">
+                    Exames pedidos (um por linha)
+                  </label>
+                  <textarea
+                    id="exame-lista"
+                    {...FIELDS.cadastrarExame.exames}
+                    value={examesTexto}
+                    onChange={(e) => setExamesTexto(e.target.value)}
+                    rows={4}
+                    placeholder={"Ex.:\nHemograma completo\nFerritina\nVitamina B12"}
+                    className={classeInputExame}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="exame-preparo" className="text-sm font-semibold">
+                    Preparo (opcional)
+                  </label>
+                  <input
+                    id="exame-preparo"
+                    {...FIELDS.cadastrarExame.preparo}
+                    value={preparo}
+                    onChange={(e) => setPreparo(e.target.value)}
+                    placeholder="Ex.: jejum de 8 horas"
+                    className={classeInputExame}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="exame-observacao" className="text-sm font-semibold">
+                    Observação (opcional)
+                  </label>
+                  <input
+                    id="exame-observacao"
+                    {...FIELDS.cadastrarExame.observacao}
+                    value={observacao}
+                    onChange={(e) => setObservacao(e.target.value)}
+                    placeholder="Ex.: levar na próxima consulta"
+                    className={classeInputExame}
+                  />
+                </div>
+                {erroForm && (
+                  <p className="text-sm font-medium text-[#a33b3b]">{erroForm}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={cadastrar.isPending || lendo}
+                  className="w-full rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)] disabled:opacity-50"
+                >
+                  {cadastrar.isPending ? "Cadastrando…" : "Confirmar cadastro"}
+                </button>
+                <p className="text-sm text-[var(--dim)]">
+                  {arquivo
+                    ? `Ao confirmar, o arquivo vai para a pasta Exames de $${CONFIG_PUBLICA.nomeQuemToma} no Drive (dentro da pasta do projeto) e a requisição fica pendente aqui, com aviso antes de vencer.`
+                    : "A requisição fica pendente aqui, com aviso antes de vencer. Dá para anexar a foto/arquivo depois, na lista abaixo."}
+                </p>
+              </>
+            )}
+            {tipo === null && erroForm && (
+              <p className="text-sm font-medium text-[#a33b3b]">{erroForm}</p>
+            )}
+          </form>
+        )}
+      </section>
+
+      {sucesso && (
+        <p className="rounded-[var(--radius)] bg-white px-5 py-3 text-sm font-medium text-[#2e7d4f]">
+          {sucesso}
+        </p>
+      )}
+      {erro && (
+        <p className="rounded-[var(--radius)] bg-white px-5 py-3 text-sm font-medium text-[#a33b3b]">
+          {erro}
+        </p>
+      )}
+
+      {exames.length === 0 && (
+        <section className="rounded-[var(--radius)] bg-white p-6 text-center">
+          <p className="text-lg font-semibold">Nenhum exame cadastrado ainda</p>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Quando um médico solicitar exames, cadastre a requisição aqui: médico, data da
+            solicitação e os exames pedidos. O aviso aparece antes de a requisição vencer,
+            e o resultado em PDF do site do laboratório pode ser guardado junto.
+          </p>
+          <button
+            type="button"
+            onClick={() => setExpandido(true)}
+            className="mt-4 rounded-full bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)]"
+          >
+            Cadastrar a primeira requisição
+          </button>
+        </section>
+      )}
+
+      {secao("🧪 Exames pendentes", pendentes)}
+      {secao("✅ Exames realizados", realizados)}
+      {secao("Requisições canceladas", cancelados)}
+    </div>
+  );
+}
+
+function ExameItem({
+  exame,
+  acompanharOperacao,
+}: {
+  exame: Exame;
+  acompanharOperacao: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const agora = agoraSP();
+  const hojeISO = paraISO(agora.data);
+  const [painel, setPainel] = useState<"realizar" | "editar" | null>(null);
+  const [confirmando, setConfirmando] = useState<"cancelar" | "excluir" | null>(
+    null,
+  );
+  const [mensagem, setMensagem] = useState("");
+  const [erroItem, setErroItem] = useState("");
+
+  // Marcar como realizado
+  const [dataRealizacao, setDataRealizacao] = useState(hojeISO);
+  const [laboratorio, setLaboratorio] = useState(exame.laboratorio);
+  const [arquivoResultado, setArquivoResultado] =
+    useState<ArquivoReceita | null>(null);
+
+  // Editar
+  const [editMedico, setEditMedico] = useState(exame.medico);
+  const [editData, setEditData] = useState(exame.dataSolicitacao);
+  const [editValidade, setEditValidade] = useState(String(exame.validadeDias));
+  const [editTipo, setEditTipo] = useState<TipoReceita>(exame.tipo);
+  const [editExames, setEditExames] = useState(exame.exames);
+  const [editPreparo, setEditPreparo] = useState(exame.preparo);
+  const [editObservacao, setEditObservacao] = useState(exame.observacao);
+  const [editLaboratorio, setEditLaboratorio] = useState(exame.laboratorio);
+  const [editDataRealizacao, setEditDataRealizacao] = useState(
+    exame.dataRealizacao ?? "",
+  );
+
+  const vence = vencimentoExame(exame);
+  const dias = vence ? diasEntre(agora.data, vence) : null;
+  const lista = listaDeExames(exame);
+
+  const aoConcluir = (texto: string) => {
+    acompanharOperacao();
+    setMensagem(texto);
+    setErroItem("");
+    setPainel(null);
+    setConfirmando(null);
+  };
+  const aoFalhar = (e: unknown) =>
+    setErroItem(
+      e instanceof Error ? e.message : "Não deu certo. Tente de novo.",
+    );
+  const aoTerminar = () =>
+    queryClient.invalidateQueries({ queryKey: ["dados"] });
+
+  const realizar = useMutation({
+    mutationFn: async () => {
+      if (arquivoResultado) {
+        return api.anexarArquivoExame({
+          id: exame.id,
+          campo: "resultado",
+          dataBase64: arquivoResultado.dataBase64,
+          mimeType: arquivoResultado.mimeType,
+          nomeArquivo: arquivoResultado.nomeArquivo,
+          dataRealizacao,
+          laboratorio: laboratorio.trim(),
+        });
+      }
+      return api.marcarExameRealizado({
+        id: exame.id,
+        dataRealizacao,
+        laboratorio: laboratorio.trim(),
+      });
+    },
+    onSuccess: () =>
+      aoConcluir(
+        arquivoResultado
+          ? `Registrando na planilha os exames como realizados e salvando o resultado na pasta Exames de ${CONFIG_PUBLICA.nomeQuemToma} no Drive…`
+          : "Registrando na planilha os exames como realizados. Quando o resultado sair no site do laboratório, anexe o PDF aqui.",
+      ),
+    onError: aoFalhar,
+    onSettled: aoTerminar,
+  });
+
+  const anexar = useMutation({
+    mutationFn: (args: {
+      campo: "requisicao" | "resultado";
+      arquivo: ArquivoReceita;
+    }) =>
+      api.anexarArquivoExame({
+        id: exame.id,
+        campo: args.campo,
+        dataBase64: args.arquivo.dataBase64,
+        mimeType: args.arquivo.mimeType,
+        nomeArquivo: args.arquivo.nomeArquivo,
+      }),
+    onSuccess: (_r, args) =>
+      aoConcluir(
+        args.campo === "requisicao"
+          ? `Salvando a requisição na pasta Exames de ${CONFIG_PUBLICA.nomeQuemToma} no Drive…`
+          : `Salvando o resultado na pasta Exames de ${CONFIG_PUBLICA.nomeQuemToma} no Drive…`,
+      ),
+    onError: aoFalhar,
+    onSettled: aoTerminar,
+  });
+
+  const salvarEdicao = useMutation({
+    mutationFn: (args: {
+      medico: string;
+      dataSolicitacao: string;
+      validadeDias: number;
+      tipo: TipoReceita;
+      exames: string;
+      preparo: string;
+      observacao: string;
+      laboratorio: string;
+      dataRealizacao?: string;
+    }) => api.atualizarExame({ id: exame.id, ...args }),
+    onSuccess: () =>
+      aoConcluir("Registrando as alterações na planilha. A lista atualiza aqui em instantes."),
+    onError: aoFalhar,
+    onSettled: aoTerminar,
+  });
+
+  const alterarStatus = useMutation({
+    mutationFn: (status: "pendente" | "cancelado") =>
+      api.alterarStatusExame({ id: exame.id, status }),
+    onSuccess: (_r, status) =>
+      aoConcluir(
+        status === "cancelado"
+          ? "Registrando o cancelamento na planilha…"
+          : "Registrando na planilha a requisição como pendente de novo…",
+      ),
+    onError: aoFalhar,
+    onSettled: aoTerminar,
+  });
+
+  const excluir = useMutation({
+    mutationFn: () => api.excluirExame({ id: exame.id }),
+    onSuccess: () =>
+      aoConcluir("Excluindo o cadastro da planilha. A lista atualiza aqui em instantes."),
+    onError: aoFalhar,
+    onSettled: aoTerminar,
+  });
+
+  async function escolherArquivo(
+    campo: "requisicao" | "resultado",
+    arquivoEscolhido: File | undefined,
+  ) {
+    if (!arquivoEscolhido) return;
+    setErroItem("");
+    setMensagem("");
+    if (arquivoEscolhido.size > 8 * 1024 * 1024) {
+      setErroItem("Arquivo muito grande (máximo 8 MB). Tente um arquivo menor.");
+      return;
+    }
+    try {
+      const preparado = await prepararArquivo(arquivoEscolhido);
+      anexar.mutate({ campo, arquivo: preparado });
+    } catch {
+      setErroItem("Não consegui abrir esse arquivo. Tente outro.");
+    }
+  }
+
+  async function escolherResultadoRealizar(
+    arquivoEscolhido: File | undefined,
+  ) {
+    if (!arquivoEscolhido) return;
+    setErroItem("");
+    if (arquivoEscolhido.size > 8 * 1024 * 1024) {
+      setErroItem("Arquivo muito grande (máximo 8 MB). Tente um arquivo menor.");
+      return;
+    }
+    try {
+      setArquivoResultado(await prepararArquivo(arquivoEscolhido));
+    } catch {
+      setErroItem("Não consegui abrir esse arquivo. Tente outro.");
+    }
+  }
+
+  function abrirEditar() {
+    setEditMedico(exame.medico);
+    setEditData(exame.dataSolicitacao);
+    setEditValidade(String(exame.validadeDias));
+    setEditTipo(exame.tipo);
+    setEditExames(exame.exames);
+    setEditPreparo(exame.preparo);
+    setEditObservacao(exame.observacao);
+    setEditLaboratorio(exame.laboratorio);
+    setEditDataRealizacao(exame.dataRealizacao ?? "");
+    setPainel(painel === "editar" ? null : "editar");
+    setConfirmando(null);
+  }
+
+  function confirmarEdicao(evento: React.FormEvent) {
+    evento.preventDefault();
+    const validadeNum = numeroPt(editValidade);
+    const listaEditada = editExames
+      .split("\n")
+      .map((linha) => linha.trim())
+      .filter(Boolean);
+    if (!editMedico.trim()) {
+      setErroItem("Informe o médico solicitante.");
+      return;
+    }
+    if (!editData) {
+      setErroItem("Informe a data da solicitação.");
+      return;
+    }
+    if (validadeNum === null || validadeNum <= 0 || !Number.isInteger(validadeNum)) {
+      setErroItem("Informe a validade da requisição em dias.");
+      return;
+    }
+    if (listaEditada.length === 0) {
+      setErroItem("Informe os exames pedidos, um por linha.");
+      return;
+    }
+    salvarEdicao.mutate({
+      medico: editMedico.trim(),
+      dataSolicitacao: editData,
+      validadeDias: validadeNum,
+      tipo: editTipo,
+      exames: listaEditada.join("\n"),
+      preparo: editPreparo.trim(),
+      observacao: editObservacao.trim(),
+      laboratorio: editLaboratorio.trim(),
+      ...(exame.status === "realizado" && editDataRealizacao
+        ? { dataRealizacao: editDataRealizacao }
+        : {}),
+    });
+  }
+
+  const badge =
+    exame.status === "realizado" ? (
+      <span className="rounded-full bg-[#e2f2e7] px-2 py-0.5 text-xs font-bold text-[#2e7d4f]">
+        realizado
+        {exame.dataRealizacao
+          ? ` em ${formatarDataISO(exame.dataRealizacao)}`
+          : ""}
+      </span>
+    ) : exame.status === "cancelado" ? (
+      <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+        cancelada
+      </span>
+    ) : (
+      <span
+        className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+          dias === null || dias <= 7
+            ? "bg-[#fbe3e3] text-[#a33b3b]"
+            : "bg-[#e2f2e7] text-[#2e7d4f]"
+        }`}
+      >
+        {dias === null
+          ? "pendente"
+          : dias < 0
+            ? `vencida há ${-dias}d`
+            : dias === 0
+              ? "vence hoje"
+              : `vence em ${dias}d`}
+      </span>
+    );
+
+  const botoesArquivo = (
+    rotulo: string,
+    link: string | null,
+    campo: "requisicao" | "resultado",
+  ) =>
+    link ? (
+      <>
+        <a
+          href={link}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={`Visualizar ${rotulo} dos exames de ${exame.medico}`}
+          className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]"
+        >
+          👁️ {rotulo}
+        </a>
+        <a
+          href={linkDownloadDrive(link)}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={`Baixar ${rotulo} dos exames de ${exame.medico}`}
+          className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
+        >
+          ⬇️ Baixar {rotulo.toLowerCase()}
+        </a>
+      </>
+    ) : (
+      <label className="cursor-pointer rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold">
+        📎 Anexar {rotulo.toLowerCase()}
+        <input
+          type="file"
+          accept="image/*,application/pdf"
+          className="sr-only"
+          aria-label={`Anexar ${rotulo.toLowerCase()} dos exames de ${exame.medico}`}
+          onChange={(e) => void escolherArquivo(campo, e.target.files?.[0])}
+        />
+      </label>
+    );
+
+  return (
+    <li className={`py-3 ${exame.status === "cancelado" ? "opacity-50" : ""}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="font-semibold">{exame.medico}</p>
+        {badge}
+      </div>
+      <ul className="mt-1 list-disc space-y-0.5 pl-5">
+        {lista.map((nome, i) => (
+          <li key={`${nome}-${i}`}>{nome}</li>
+        ))}
+      </ul>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        solicitado em {formatarDataISO(exame.dataSolicitacao)} · validade{" "}
+        {exame.validadeDias} dias
+        {exame.status === "pendente" && vence
+          ? ` · vence em ${vence.toLocaleDateString("pt-BR")}`
+          : ""}
+        {exame.laboratorio ? ` · ${exame.laboratorio}` : ""}
+      </p>
+      {exame.preparo && (
+        <p className="mt-2 rounded-xl bg-[#fef3c7] px-3 py-2 text-sm font-medium text-[#92400e]">
+          ⚠️ Preparo: {exame.preparo}
+        </p>
+      )}
+      {exame.observacao && (
+        <p className="mt-1 text-sm text-[var(--dim)]">{exame.observacao}</p>
+      )}
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        <SeloTipoExame exame={exame} />
+        {exame.resultadoLink && (
+          <span className="rounded-full bg-[#e2f2e7] px-2 py-0.5 text-xs font-bold text-[#2e7d4f]">
+            resultado guardado
+          </span>
+        )}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {botoesArquivo("Requisição", exame.requisicaoLink, "requisicao")}
+        {(exame.status === "realizado" || exame.resultadoLink) &&
+          botoesArquivo("Resultado", exame.resultadoLink, "resultado")}
+      </div>
+
+      {mensagem && (
+        <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{mensagem}</p>
+      )}
+      {erroItem && (
+        <p className="mt-2 text-sm font-medium text-[#a33b3b]">{erroItem}</p>
+      )}
+
+      <div className="mt-2 flex flex-wrap gap-2">
+        {exame.status === "pendente" && (
+          <button
+            type="button"
+            aria-expanded={painel === "realizar"}
+            onClick={() => {
+              setPainel(painel === "realizar" ? null : "realizar");
+              setConfirmando(null);
+            }}
+            className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]"
+          >
+            ✅ Marcar como realizado
+          </button>
+        )}
+        <button
+          type="button"
+          aria-expanded={painel === "editar"}
+          onClick={abrirEditar}
+          className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
+        >
+          ✏️ Editar
+        </button>
+        {exame.status === "pendente" &&
+          (confirmando === "cancelar" ? (
+            <>
+              <button
+                type="button"
+                disabled={alterarStatus.isPending}
+                onClick={() => alterarStatus.mutate("cancelado")}
+                className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)] disabled:opacity-50"
+              >
+                Confirmar cancelamento
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmando(null)}
+                className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-semibold"
+              >
+                Voltar
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmando("cancelar")}
+              className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
+            >
+              Cancelar requisição
+            </button>
+          ))}
+        {exame.status === "cancelado" && (
+          <button
+            type="button"
+            disabled={alterarStatus.isPending}
+            onClick={() => alterarStatus.mutate("pendente")}
+            className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold disabled:opacity-50"
+          >
+            Reabrir como pendente
+          </button>
+        )}
+      </div>
+
+      {painel === "realizar" && exame.status === "pendente" && (
+        <form
+          className="mt-3 space-y-3 rounded-xl bg-[var(--bg)] p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!dataRealizacao) {
+              setErroItem("Informe a data em que os exames foram feitos.");
+              return;
+            }
+            realizar.mutate();
+          }}
+        >
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label
+                htmlFor={`exame-realizado-data-${exame.id}`}
+                className="text-sm font-semibold"
+              >
+                Data em que foi feito
+              </label>
+              <input
+                id={`exame-realizado-data-${exame.id}`}
+                type="date"
+                value={dataRealizacao}
+                onChange={(e) => setDataRealizacao(e.target.value)}
+                className={classeInputExame}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor={`exame-laboratorio-${exame.id}`}
+                className="text-sm font-semibold"
+              >
+                Laboratório (opcional)
+              </label>
+              <input
+                id={`exame-laboratorio-${exame.id}`}
+                {...FIELDS.marcarExameRealizado.laboratorio}
+                value={laboratorio}
+                onChange={(e) => setLaboratorio(e.target.value)}
+                placeholder="Ex.: nome do laboratório"
+                className={classeInputExame}
+              />
+            </div>
+          </div>
+          <div>
+            <p className="text-sm font-semibold">
+              Resultado em PDF (opcional, do site do laboratório)
+            </p>
+            <label className="mt-1 inline-block cursor-pointer rounded-full bg-white px-4 py-2 text-sm font-bold ring-1 ring-[var(--border)]">
+              📎 {arquivoResultado ? "Trocar arquivo" : "Anexar resultado"}
+              <input
+                type="file"
+                accept="image/*,application/pdf"
+                className="sr-only"
+                aria-label={`Anexar resultado dos exames de ${exame.medico}`}
+                onChange={(e) =>
+                  void escolherResultadoRealizar(e.target.files?.[0])
+                }
+              />
+            </label>
+            {arquivoResultado && (
+              <p className="mt-1 text-sm font-medium">
+                📄 {arquivoResultado.nomeArquivo}
+              </p>
+            )}
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Sem o PDF agora, dá para anexar depois, quando o resultado sair no site
+              do laboratório.
+            </p>
+          </div>
+          <button
+            type="submit"
+            disabled={realizar.isPending}
+            className="w-full rounded-full bg-[var(--accent)] py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50"
+          >
+            {realizar.isPending ? "Salvando…" : "Confirmar realização"}
+          </button>
+        </form>
+      )}
+
+      {painel === "editar" && (
+        <form
+          className="mt-3 space-y-3 rounded-xl bg-[var(--bg)] p-3"
+          onSubmit={confirmarEdicao}
+        >
+          <div>
+            <label
+              htmlFor={`exame-edit-medico-${exame.id}`}
+              className="text-sm font-semibold"
+            >
+              Médico solicitante
+            </label>
+            <input
+              id={`exame-edit-medico-${exame.id}`}
+              {...FIELDS.atualizarExame.medico}
+              value={editMedico}
+              onChange={(e) => setEditMedico(e.target.value)}
+              className={classeInputExame}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label
+                htmlFor={`exame-edit-data-${exame.id}`}
+                className="text-sm font-semibold"
+              >
+                Data da solicitação
+              </label>
+              <input
+                id={`exame-edit-data-${exame.id}`}
+                type="date"
+                value={editData}
+                onChange={(e) => setEditData(e.target.value)}
+                className={classeInputExame}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor={`exame-edit-validade-${exame.id}`}
+                className="text-sm font-semibold"
+              >
+                Validade (dias)
+              </label>
+              <input
+                id={`exame-edit-validade-${exame.id}`}
+                inputMode="numeric"
+                value={editValidade}
+                onChange={(e) => setEditValidade(e.target.value)}
+                className={classeInputExame}
+              />
+            </div>
+          </div>
+          <div
+            className="grid grid-cols-2 gap-2"
+            role="group"
+            aria-label="Tipo da requisição"
+          >
+            <button
+              type="button"
+              aria-pressed={editTipo === "impressa"}
+              onClick={() => setEditTipo("impressa")}
+              className={`rounded-full py-2 font-bold ${
+                editTipo === "impressa"
+                  ? "bg-[#ffedd5] text-[#9a3412] ring-2 ring-[#9a3412]"
+                  : "bg-white text-[var(--dim)]"
+              }`}
+            >
+              🖨️ Impressa
+            </button>
+            <button
+              type="button"
+              aria-pressed={editTipo === "digital"}
+              onClick={() => setEditTipo("digital")}
+              className={`rounded-full py-2 font-bold ${
+                editTipo === "digital"
+                  ? "bg-[#dbeafe] text-[#1e40af] ring-2 ring-[#1e40af]"
+                  : "bg-white text-[var(--dim)]"
+              }`}
+            >
+              📱 Digital
+            </button>
+          </div>
+          <div>
+            <label
+              htmlFor={`exame-edit-lista-${exame.id}`}
+              className="text-sm font-semibold"
+            >
+              Exames pedidos (um por linha)
+            </label>
+            <textarea
+              id={`exame-edit-lista-${exame.id}`}
+              {...FIELDS.atualizarExame.exames}
+              value={editExames}
+              onChange={(e) => setEditExames(e.target.value)}
+              rows={4}
+              className={classeInputExame}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`exame-edit-preparo-${exame.id}`}
+              className="text-sm font-semibold"
+            >
+              Preparo (opcional)
+            </label>
+            <input
+              id={`exame-edit-preparo-${exame.id}`}
+              {...FIELDS.atualizarExame.preparo}
+              value={editPreparo}
+              onChange={(e) => setEditPreparo(e.target.value)}
+              className={classeInputExame}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`exame-edit-observacao-${exame.id}`}
+              className="text-sm font-semibold"
+            >
+              Observação (opcional)
+            </label>
+            <input
+              id={`exame-edit-observacao-${exame.id}`}
+              {...FIELDS.atualizarExame.observacao}
+              value={editObservacao}
+              onChange={(e) => setEditObservacao(e.target.value)}
+              className={classeInputExame}
+            />
+          </div>
+          {exame.status === "realizado" && (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  htmlFor={`exame-edit-realizado-${exame.id}`}
+                  className="text-sm font-semibold"
+                >
+                  Data em que foi feito
+                </label>
+                <input
+                  id={`exame-edit-realizado-${exame.id}`}
+                  type="date"
+                  value={editDataRealizacao}
+                  onChange={(e) => setEditDataRealizacao(e.target.value)}
+                  className={classeInputExame}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`exame-edit-laboratorio-${exame.id}`}
+                  className="text-sm font-semibold"
+                >
+                  Laboratório
+                </label>
+                <input
+                  id={`exame-edit-laboratorio-${exame.id}`}
+                  {...FIELDS.atualizarExame.laboratorio}
+                  value={editLaboratorio}
+                  onChange={(e) => setEditLaboratorio(e.target.value)}
+                  className={classeInputExame}
+                />
+              </div>
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={salvarEdicao.isPending}
+            className="w-full rounded-full bg-[var(--accent)] py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50"
+          >
+            {salvarEdicao.isPending ? "Salvando…" : "Salvar alterações"}
+          </button>
+          {exame.status === "realizado" && (
+            <button
+              type="button"
+              disabled={alterarStatus.isPending}
+              onClick={() => alterarStatus.mutate("pendente")}
+              className="w-full rounded-full bg-white py-2.5 font-bold ring-1 ring-[var(--border)] disabled:opacity-50"
+            >
+              Voltar para pendente
+            </button>
+          )}
+          {confirmando === "excluir" ? (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={excluir.isPending}
+                onClick={() => excluir.mutate()}
+                className="rounded-full bg-[#a33b3b] px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+              >
+                Confirmar exclusão
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmando(null)}
+                className="rounded-full bg-white px-4 py-2 text-sm font-semibold ring-1 ring-[var(--border)]"
+              >
+                Voltar
+              </button>
+              <p className="w-full text-sm text-[var(--dim)]">
+                Só o cadastro sai daqui; arquivos já salvos no Drive continuam lá.
+              </p>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmando("excluir")}
+              className="rounded-full bg-white px-4 py-2 text-sm font-bold text-[#a33b3b] ring-1 ring-[var(--border)]"
+            >
+              Excluir cadastro
+            </button>
+          )}
+        </form>
+      )}
+    </li>
+  );
+}
+
+function linhasInfusaoLista(infusao: Infusao): string[] {
+  const config = infusao.config;
+  if (!config) return [];
+  const ultima = infusao.historico[0] ?? null;
+  return [
+    `• ${config.medicamento}${config.dose ? ` ${config.dose}` : ""} — infusão a cada ${config.intervaloSemanas} semanas`,
+    `  ${config.local ? `${config.local} · ` : ""}sessão de ${formatarNumero(config.duracaoHoras)}h${ultima ? ` · última em ${formatarDataISO(ultima.data)}` : ""}${config.proximaData ? ` · próxima em ${formatarDataISO(config.proximaData)}${config.proximaHora ? ` às ${config.proximaHora}` : ""}` : ""}`,
+  ];
+}
+
+function textoLista(dados: Snapshot, infusao: Infusao): string {
+  const ativos = dados.medicacoes.filter((m) => m.status.toLowerCase() === "ativo");
+  const diarios = ativos
+    .filter((m) => m.frequencia.toLowerCase().startsWith("di"))
+    .sort((a, b) => a.medicamento.localeCompare(b.medicamento, "pt-BR"));
+  const semanais = ativos
+    .filter((m) => m.frequencia.toLowerCase().startsWith("sem"))
+    .sort((a, b) => a.medicamento.localeCompare(b.medicamento, "pt-BR"));
+  const linha = (m: Medicacao) =>
+    `• ${m.medicamento} — ${m.totalDia || descricaoDose(m)} (${descricaoDose(m)}; ${m.horarios})`;
+  const infusaoLinhas = linhasInfusaoLista(infusao);
+  return [
+    CONFIG_PUBLICA.titulo,
+    "",
+    "Diários:",
+    ...diarios.map(linha),
+    "",
+    "Semanais:",
+    ...semanais.map(linha),
+    ...(infusaoLinhas.length > 0
+      ? ["", "Infusão (imunobiológico):", ...infusaoLinhas]
+      : []),
+  ].join("\n");
+}
+
+function Lista({ dados, infusao }: { dados: Snapshot; infusao: Infusao }) {
+  const [aviso, setAviso] = useState("");
+  // Cartão da lista como aparece na tela (título, grupos e infusão, sem os
+  // botões): é ele que vira a imagem compartilhada.
+  const cartaoRef = useRef<HTMLDivElement>(null);
+  const ativos = dados.medicacoes.filter((m) => m.status.toLowerCase() === "ativo");
+  const diarios = ativos
+    .filter((m) => m.frequencia.toLowerCase().startsWith("di"))
+    .sort((a, b) => a.medicamento.localeCompare(b.medicamento, "pt-BR"));
+  const semanais = ativos
+    .filter((m) => m.frequencia.toLowerCase().startsWith("sem"))
+    .sort((a, b) => a.medicamento.localeCompare(b.medicamento, "pt-BR"));
+  const texto = textoLista(dados, infusao);
+
+  // A imagem da lista é uma só — Salvar, WhatsApp e E-mail usam o mesmo
+  // PNG — e é a captura do cartão exatamente como ele aparece na tela
+  // (mesmo layout, cores e textos), sem os botões. Se o aparelho não
+  // conseguir capturar, cai para um desenho simples do mesmo conteúdo.
+  async function capturarCartao(): Promise<File | null> {
+    const no = cartaoRef.current;
+    if (!no) return null;
+    const largura = no.offsetWidth;
+    const altura = no.offsetHeight;
+    if (largura === 0 || altura === 0) return null;
+    // Desenha o cartão medindo cada elemento e cada texto na posição em
+    // que aparece na tela (mesma fonte, tamanho, peso, cor, divisórias e
+    // alinhamento). Não usa captura via SVG embutido porque o Safari do
+    // iPhone bloqueia esse caminho.
+    const escala = 3;
+    const margem = 16;
+    const canvas = document.createElement("canvas");
+    canvas.width = (largura + margem * 2) * escala;
+    canvas.height = (altura + margem * 2) * escala;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.scale(escala, escala);
+    // Fundo rosa igual ao da tela, em volta do cartão branco.
+    ctx.fillStyle = "#fdeef3";
+    ctx.fillRect(0, 0, largura + margem * 2, altura + margem * 2);
+
+    const caixa = no.getBoundingClientRect();
+    const relX = (x: number) => x - caixa.left + margem;
+    const relY = (y: number) => y - caixa.top + margem;
+    const estiloCartao = getComputedStyle(no);
+    const raio = parseFloat(estiloCartao.borderTopLeftRadius) || 0;
+    ctx.beginPath();
+    ctx.roundRect(margem, margem, largura, altura, raio);
+    ctx.fillStyle = estiloCartao.backgroundColor;
+    ctx.fill();
+
+    // Fundos e divisórias dos elementos internos, como estão na tela.
+    const elementos = no.querySelectorAll("*");
+    elementos.forEach((el) => {
+      const estilo = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return;
+      const fundo = estilo.backgroundColor;
+      if (fundo && fundo !== "transparent" && fundo !== "rgba(0, 0, 0, 0)") {
+        ctx.fillStyle = fundo;
+        ctx.fillRect(relX(r.left), relY(r.top), r.width, r.height);
+      }
+      const bordas: [number, string, number, number, number, number][] = [
+        [parseFloat(estilo.borderTopWidth), estilo.borderTopColor, r.left, r.top, r.width, parseFloat(estilo.borderTopWidth)],
+        [parseFloat(estilo.borderBottomWidth), estilo.borderBottomColor, r.left, r.bottom - parseFloat(estilo.borderBottomWidth), r.width, parseFloat(estilo.borderBottomWidth)],
+        [parseFloat(estilo.borderLeftWidth), estilo.borderLeftColor, r.left, r.top, parseFloat(estilo.borderLeftWidth), r.height],
+        [parseFloat(estilo.borderRightWidth), estilo.borderRightColor, r.right - parseFloat(estilo.borderRightWidth), r.top, parseFloat(estilo.borderRightWidth), r.height],
+      ];
+      for (const [espessura, cor, x, y, w, h] of bordas) {
+        if (espessura >= 0.5 && cor && cor !== "transparent") {
+          ctx.fillStyle = cor;
+          ctx.fillRect(relX(x), relY(y), w, h);
+        }
+      }
+    });
+
+    // Textos: cada palavra é medida na tela e as da mesma linha são
+    // desenhadas juntas, na mesma posição, fonte e cor.
+    const walker = document.createTreeWalker(no, NodeFilter.SHOW_TEXT);
+    let textoNo: Node | null;
+    while ((textoNo = walker.nextNode())) {
+      const conteudo = textoNo.textContent ?? "";
+      if (!conteudo.trim()) continue;
+      const pai = textoNo.parentElement;
+      if (!pai) continue;
+      const estilo = getComputedStyle(pai);
+      ctx.font = `${estilo.fontStyle} ${estilo.fontWeight} ${estilo.fontSize} ${estilo.fontFamily}`;
+      ctx.fillStyle = estilo.color;
+      ctx.textBaseline = "alphabetic";
+      const palavras = [...conteudo.matchAll(/\S+/g)];
+      interface Linha { texto: string; x: number; topo: number; alturaLinha: number }
+      const linhas: Linha[] = [];
+      for (const palavra of palavras) {
+        const inicio = palavra.index ?? 0;
+        const range = document.createRange();
+        range.setStart(textoNo, inicio);
+        range.setEnd(textoNo, inicio + palavra[0].length);
+        const r = range.getBoundingClientRect();
+        if (r.width === 0) continue;
+        const ultima = linhas[linhas.length - 1];
+        if (ultima && Math.abs(ultima.topo - r.top) < 2) {
+          ultima.texto += ` ${palavra[0]}`;
+          ultima.alturaLinha = Math.max(ultima.alturaLinha, r.height);
+        } else {
+          linhas.push({ texto: palavra[0], x: r.left, topo: r.top, alturaLinha: r.height });
+        }
+      }
+      for (const linha of linhas) {
+        const medida = ctx.measureText(linha.texto);
+        const subida = medida.fontBoundingBoxAscent;
+        const descida = medida.fontBoundingBoxDescent;
+        const base =
+          subida !== undefined && descida !== undefined
+            ? relY(linha.topo) + (linha.alturaLinha - (subida + descida)) / 2 + subida
+            : relY(linha.topo) + linha.alturaLinha * 0.8;
+        ctx.fillText(linha.texto, relX(linha.x), base);
+      }
+    }
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/png"),
+    );
+    if (!blob) return null;
+    return new File([blob], "medicacoes.png", { type: "image/png" });
+  }
+
+  // Reserva: desenho simples do mesmo conteúdo, só se a captura do cartão
+  // não funcionar neste aparelho.
+  async function gerarImagemSimples(): Promise<File | null> {
+    const linhas = texto.split("\n");
+    const escala = 2;
+    const largura = 820;
+    const alturaLinha = 34;
+    const altura = 90 + linhas.length * alturaLinha + 30;
+    const canvas = document.createElement("canvas");
+    canvas.width = largura * escala;
+    canvas.height = altura * escala;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.scale(escala, escala);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, largura, altura);
+    ctx.fillStyle = "#fdeef3";
+    ctx.fillRect(0, 0, largura, 70);
+    ctx.fillStyle = "#3d2c33";
+    ctx.font = "bold 30px system-ui, sans-serif";
+    ctx.fillText(CONFIG_PUBLICA.titulo, 32, 46);
+    ctx.font = "21px system-ui, sans-serif";
+    let y = 112;
+    for (const linha of linhas.slice(1)) {
+      if (
+        linha === "Diários:" ||
+        linha === "Semanais:" ||
+        linha === "Infusão (imunobiológico):"
+      ) {
+        ctx.font = "bold 23px system-ui, sans-serif";
+        ctx.fillStyle = "#c2436f";
+      } else {
+        ctx.font = "21px system-ui, sans-serif";
+        ctx.fillStyle = "#3d2c33";
+      }
+      ctx.fillText(linha, 32, y, largura - 64);
+      y += alturaLinha;
+    }
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/png"),
+    );
+    if (!blob) return null;
+    return new File([blob], "medicacoes.png", { type: "image/png" });
+  }
+
+  async function gerarArquivoImagem(): Promise<{
+    arquivo: File;
+    igualATela: boolean;
+  } | null> {
+    try {
+      const captura = await capturarCartao();
+      if (captura) return { arquivo: captura, igualATela: true };
+    } catch {
+      // cai para o desenho simples abaixo
+    }
+    const simples = await gerarImagemSimples();
+    return simples ? { arquivo: simples, igualATela: false } : null;
+  }
+
+  function baixarImagem(arquivo: File) {
+    const url = URL.createObjectURL(arquivo);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = arquivo.name;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // Compartilha a imagem pela folha do aparelho (é lá que se escolhe
+  // WhatsApp ou E-mail). Devolve false se o aparelho não compartilha
+  // arquivo, para o chamador baixar a imagem e abrir o destino.
+  async function compartilharArquivo(arquivo: File): Promise<boolean> {
+    if (!navigator.canShare?.({ files: [arquivo] })) return false;
+    try {
+      await navigator.share({ files: [arquivo] });
+      return true;
+    } catch (erro) {
+      // Cancelou na folha: não baixa nem abre nada.
+      if (erro instanceof DOMException && erro.name === "AbortError") return true;
+      return false;
+    }
+  }
+
+  async function salvarImagem() {
+    const gerada = await gerarArquivoImagem();
+    if (!gerada) return;
+    if (await compartilharArquivo(gerada.arquivo)) return;
+    baixarImagem(gerada.arquivo);
+    setAviso(
+      gerada.igualATela
+        ? "Imagem da lista salva, igual à lista acima."
+        : "Imagem da lista salva (versão simples: a captura da tela falhou neste aparelho).",
+    );
+  }
+
+  async function compartilharImagem(destino: "WhatsApp" | "E-mail") {
+    const gerada = await gerarArquivoImagem();
+    if (!gerada) return;
+    const arquivo = gerada.arquivo;
+    setAviso(
+      gerada.igualATela
+        ? `Escolha ${destino} para enviar a imagem da lista, igual à lista acima.`
+        : `Escolha ${destino} para enviar a imagem da lista (versão simples: a captura da tela falhou neste aparelho).`,
+    );
+    if (await compartilharArquivo(arquivo)) return;
+    // Sem compartilhamento de arquivo neste aparelho: baixa a mesma imagem
+    // e abre o destino para anexá-la (link de WhatsApp/e-mail não anexa).
+    baixarImagem(arquivo);
+    if (destino === "WhatsApp") {
+      window.open("https://wa.me/", "_blank", "noopener,noreferrer");
+      setAviso("Imagem da lista baixada. Anexe-a na conversa do WhatsApp.");
+    } else {
+      window.location.href = `mailto:?subject=${encodeURIComponent(CONFIG_PUBLICA.titulo)}`;
+      setAviso("Imagem da lista baixada. Anexe-a ao e-mail.");
+    }
+  }
+
+  const grupo = (titulo: string, itens: Medicacao[]) => (
+    <div className="mt-4">
+      <h3 className="font-bold text-[var(--accent-strong)]">{titulo}</h3>
+      <ul className="mt-1 divide-y divide-[var(--border)]">
+        {itens.map((m) => (
+          <li key={m.medicamento} className="py-2.5">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="font-semibold">{m.medicamento}</span>
+              <span className="text-lg font-extrabold">{m.totalDia}</span>
+            </div>
+            <p className="text-sm text-[var(--dim)]">
+              {descricaoDose(m)} · {m.horarios}
+              {m.controlado.toLowerCase() === "sim" ? " · controlado" : ""}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+
+  return (
+    <section aria-label="Lista de medicações" className="rounded-[var(--radius)] bg-white">
+      <div ref={cartaoRef} className="rounded-[var(--radius)] bg-white p-5">
+      <h2 className="text-lg font-bold">Lista para levar ao médico</h2>
+      {grupo("Diários", diarios)}
+      {grupo("Semanais", semanais)}
+      {infusao.config && (
+        <div className="mt-4">
+          <h3 className="font-bold text-[var(--accent-strong)]">
+            Infusão (imunobiológico)
+          </h3>
+          <ul className="mt-1 divide-y divide-[var(--border)]">
+            <li className="py-2.5">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="font-semibold">
+                  {infusao.config.medicamento}
+                  {infusao.config.dose ? ` ${infusao.config.dose}` : ""}
+                </span>
+                <span className="text-lg font-extrabold">
+                  a cada {infusao.config.intervaloSemanas} semanas
+                </span>
+              </div>
+              <p className="text-sm text-[var(--dim)]">
+                {infusao.config.local ? `${infusao.config.local} · ` : ""}
+                sessão de {formatarNumero(infusao.config.duracaoHoras)}h
+                {infusao.historico[0]
+                  ? ` · última em ${formatarDataISO(infusao.historico[0].data)}`
+                  : ""}
+                {infusao.config.proximaData
+                  ? ` · próxima em ${formatarDataISO(infusao.config.proximaData)}${infusao.config.proximaHora ? ` às ${infusao.config.proximaHora}` : ""}`
+                  : ""}
+              </p>
+            </li>
+          </ul>
+        </div>
+      )}
+      </div>
+      <div className="px-5 pb-5">
+      <div className="grid grid-cols-3 gap-2">
+        <button
+          type="button"
+          onClick={salvarImagem}
+          className="rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)]"
+        >
+          💾 Salvar
+        </button>
+        <button
+          type="button"
+          onClick={() => void compartilharImagem("WhatsApp")}
+          className="rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)]"
+        >
+          💬 WhatsApp
+        </button>
+        <button
+          type="button"
+          onClick={() => void compartilharImagem("E-mail")}
+          className="rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)]"
+        >
+          ✉️ E-mail
+        </button>
+      </div>
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        Salvar, WhatsApp e E-mail enviam a mesma imagem: a lista acima,
+        exatamente como aparece na tela.
+      </p>
+      {aviso && (
+        <p className="mt-1 text-sm font-medium text-[#2e7d4f]" aria-live="polite">
+          {aviso}
+        </p>
+      )}
+      </div>
+    </section>
+  );
+}
+
+type EstadoAtualizacao = ApiResponse<typeof api, "estadoAtualizacaoAssistente">;
+
+function formatarDesde(iso: string | null): string {
+  if (!iso) return "";
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: FUSO,
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(iso));
+}
+
+// Botão + estado da atualização do assistente (skill). O estado fica
+// guardado no servidor: fechar e reabrir mostra andamento/resultado até
+// ser visto. Executor 1.2.1: cada passo registra progresso (etapa); sem
+// progresso por 10 min o vigia no servidor retoma sozinho com executor
+// novo e, esgotadas as retomadas, marca erro com motivo e saída —
+// nunca "em andamento" sem ninguém rodando.
+function AtualizacaoAssistente() {
+  const queryClient = useQueryClient();
+  const [erroLocal, setErroLocal] = useState<string | null>(null);
+  const consulta = useQuery({
+    queryKey: ["atualizacao-assistente"],
+    queryFn: () => api.estadoAtualizacaoAssistente({}),
+    // Consulta enquanto houver andamento, mesmo sem progresso: é essa
+    // leitura que aciona o vigia no servidor para retomar ou encerrar
+    // a execução — nunca "em andamento" sem ninguém rodando.
+    refetchInterval: (q) => {
+      const s = q.state.data;
+      return s && (s.status === "verificando" || s.status === "em_andamento")
+        ? 8000
+        : false;
+    },
+  });
+  const estado: EstadoAtualizacao | undefined = consulta.data;
+  const aoTerminar = (novo: EstadoAtualizacao) => {
+    queryClient.setQueryData(["atualizacao-assistente"], novo);
+  };
+  const verificar = useMutation({
+    mutationFn: () => api.verificarAtualizacaoAssistente({}),
+    onSuccess: aoTerminar,
+    onError: (e) => setErroLocal(e instanceof Error ? e.message : "Não deu certo."),
+  });
+  const aplicar = useMutation({
+    mutationFn: () => api.aplicarAtualizacaoAssistente({}),
+    onSuccess: aoTerminar,
+    onError: (e) => setErroLocal(e instanceof Error ? e.message : "Não deu certo."),
+  });
+  const visto = useMutation({
+    mutationFn: () => api.marcarResultadoAtualizacaoVisto({}),
+    onSuccess: aoTerminar,
+    onError: (e) => setErroLocal(e instanceof Error ? e.message : "Não deu certo."),
+  });
+  const ocupado = verificar.isPending || aplicar.isPending;
+  const mostrarCartao =
+    estado !== undefined &&
+    estado.status !== "nenhuma" &&
+    (!estado.resultadoVisto ||
+      estado.status === "verificando" ||
+      estado.status === "em_andamento");
+
+  return (
+    <div id="atualizacao-assistente" className="mt-3">
+      <button
+        type="button"
+        onClick={() => {
+          setErroLocal(null);
+          verificar.mutate();
+        }}
+        disabled={ocupado || estado?.status === "verificando"}
+        className="rounded-full bg-white px-5 py-2.5 font-semibold disabled:opacity-50"
+      >
+        {verificar.isPending || estado?.status === "verificando"
+          ? "Verificando no repositório…"
+          : "Verificar atualização do assistente"}
+      </button>
+      {erroLocal && <p className="mt-2 text-sm text-[#a33b3b]">{erroLocal}</p>}
+      {mostrarCartao && estado && (
+        <section
+          aria-live="polite"
+          className="mx-auto mt-3 max-w-md rounded-[var(--radius)] bg-white p-4 text-left"
+        >
+          {estado.status === "verificando" && !estado.travada && (
+            <p>⏳ Verificando a versão publicada no repositório…</p>
+          )}
+          {estado.status === "concluida" && (
+            <>
+              <p className="font-semibold">
+                ✅ Você já está na versão mais recente do assistente.
+              </p>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Versão instalada: {estado.versaoInstalada} · publicada:{" "}
+                {estado.versaoPublicada ?? estado.versaoInstalada}
+              </p>
+            </>
+          )}
+          {estado.status === "nova_disponivel" && (
+            <>
+              <p className="font-semibold">
+                Tem versão nova do assistente: {estado.versaoPublicada} (a sua é a{" "}
+                {estado.versaoInstalada}).
+              </p>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Versão instalada: {estado.versaoInstalada} · publicada:{" "}
+                {estado.versaoPublicada}
+              </p>
+              {estado.resumo && <p className="mt-2 text-sm">O que mudou: {estado.resumo}</p>}
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                Seus dados, escolhas e rotinas ficam como estão.
+              </p>
+            </>
+          )}
+
+          {(estado.status === "concluida" ||
+            estado.status === "nova_disponivel" ||
+            estado.status === "erro") &&
+            estado.compatibilidade && (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                {estado.compativel ? "✅ Compatibilidade aprovada" : "⛔ Incompatível"} —
+                skill instalada {estado.versaoInstalada} · skill publicada{" "}
+                {estado.versaoPublicada ?? "?"} · esquema da planilha{" "}
+                {estado.esquemaPlanilha ?? "não confirmado"} · tela {estado.versaoTela} ·
+                papel {estado.papel} · código do fonte {estado.codigoFonte}
+                {estado.atualizadoEm
+                  ? ` (conferido em ${formatarDesde(estado.atualizadoEm)}, horário de São Paulo)`
+                  : ""}
+                .
+              </p>
+            )}
+          {estado.status === "em_andamento" && !estado.travada && (
+            <p>
+              ⏳ Atualização para a versão {estado.versaoPublicada} em andamento desde{" "}
+              {formatarDesde(estado.iniciadoEm)} (horário de São Paulo)
+              {estado.etapa ? (
+                <>
+                  {" "}
+                  — agora: <strong>{estado.etapa}</strong> (último progresso às{" "}
+                  {formatarDesde(estado.atualizadoEm)})
+                </>
+              ) : null}
+              . Pode fechar e reabrir: o andamento e o resultado aparecem aqui, sem tocar
+              de novo. Se parar sem progresso, retoma sozinha ou encerra aqui com o motivo.
+            </p>
+          )}
+          {estado.travada && (
+            <>
+              <p className="font-semibold">
+                ⚠️ A atualização
+                {estado.versaoPublicada ? ` para a versão ${estado.versaoPublicada}` : ""}{" "}
+                está sem progresso desde {formatarDesde(estado.atualizadoEm)} (horário de
+                São Paulo){estado.etapa ? ` — parou em: ${estado.etapa}` : ""}.
+              </p>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Nada fica “em andamento” sem ninguém rodando: ela retoma sozinha agora; se
+                não der, encerra aqui com o motivo e a saída, sem precisar pedir na
+                conversa.
+              </p>
+            </>
+          )}
+          {estado.status === "erro" && (
+            <p>⚠️ {estado.erro ?? "A atualização não deu certo. Nada foi alterado."}</p>
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {estado.status === "nova_disponivel" && (
+              <button
+                type="button"
+                onClick={() => aplicar.mutate()}
+                disabled={ocupado}
+                className="rounded-full bg-[var(--accent)] px-4 py-2 font-bold text-[var(--on-accent)] disabled:opacity-50"
+              >
+                {aplicar.isPending ? "Iniciando…" : "Atualizar agora"}
+              </button>
+            )}
+            {(estado.travada || estado.status === "erro") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErroLocal(null);
+                  if (estado.status === "erro" || estado.travada) aplicar.mutate();
+                  else verificar.mutate();
+                }}
+                disabled={ocupado}
+                className="rounded-full bg-[var(--accent)] px-4 py-2 font-bold text-[var(--on-accent)] disabled:opacity-50"
+              >
+                Tentar de novo
+              </button>
+            )}
+            {estado.status !== "em_andamento" && estado.status !== "verificando" && (
+              <button
+                type="button"
+                onClick={() => visto.mutate()}
+                disabled={visto.isPending}
+                className="rounded-full bg-[var(--bg)] px-4 py-2 font-semibold text-[var(--accent-strong)] disabled:opacity-50"
+              >
+                {estado.status === "nova_disponivel" ? "Agora não" : "Entendi"}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Sobre({
+  dados,
+  infusao,
+  exames,
+  fechar,
+}: {
+  dados: Snapshot | null;
+  infusao: Infusao;
+  exames: Exame[];
+  fechar: () => void;
+}) {
+  function exportar() {
+    const agora = agoraSP();
+    const conteudo = {
+      projeto: CONFIG_PUBLICA.titulo,
+      versao: CONFIG_PUBLICA.versao,
+      codigoFonte: CONFIG_PUBLICA.codigoFonte,
+      papel: CONFIG_PUBLICA.papel,
+      esquemaPlanilha: "v3.0",
+      dataVersao: CONFIG_PUBLICA.dataVersao,
+      idealizadoPor: CONFIG_PUBLICA.nomeQuemCuida,
+      exportadoEm: agora.data,
+      fonte: "planilha Google compartilhada",
+      medicacoes: dados?.medicacoes ?? [],
+      estoque: dados?.estoque ?? [],
+      receitas: dados?.receitas ?? [],
+      config: dados?.config ?? [],
+      infusao,
+      exames,
+    };
+    const blob = new Blob([JSON.stringify(conteudo, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "medicacoes-projeto.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Sobre este assistente"
+      className="fixed inset-0 z-50 overflow-y-auto bg-[var(--bg)]"
+    >
+      <div className="mx-auto w-full max-w-2xl px-4 py-6 pb-safe">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-2xl font-bold">ℹ️ Sobre este assistente</h2>
+          <button
+            type="button"
+            onClick={fechar}
+            aria-label="Fechar o Sobre"
+            className="rounded-full bg-white px-4 py-2 font-bold"
+          >
+            Fechar
+          </button>
+        </div>
+        <section className="mt-4 space-y-3 rounded-[var(--radius)] bg-white p-5 leading-relaxed">
+          <p>
+            {QUEM_CUIDA
+              ? `Este é o painel de ${CONFIG_PUBLICA.nomeQuemCuida} (quem cuida) para acompanhar as medicações de ${CONFIG_PUBLICA.nomeQuemToma}: os blocos do dia, o estoque, as receitas de controlados e a lista para levar ao médico.`
+              : "Este é o seu painel de medicações: os blocos do dia, o estoque, as receitas de controlados e a lista para levar ao médico. O Estoque aqui é somente leitura — registrar compra e corrigir saldo ficam com quem cuida."}
+          </p>
+          <p>
+            <strong>De onde vêm os dados:</strong> da planilha Google compartilhada
+            &ldquo;{CONFIG_PUBLICA.titulo}&rdquo;, que é a fonte da verdade — inclusive dos
+            exames e da infusão, nas abas próprias da planilha. Esta tela mostra um
+            retrato dela e relê a planilha ao abrir e algumas vezes ao dia. Registrar uma compra,
+            lançar uma receita — com foto/arquivo ou manualmente, informando medicamento,
+            emissão, médico, se é segunda via e o tipo — ou encerrar uma receita aqui escreve
+            na planilha, sem apagar nada do histórico. Pode haver mais de uma receita do mesmo
+            medicamento, de médicos diferentes. Receita <strong>impressa</strong> é a que o
+            médico prescreve no consultório e precisa levar o papel na hora da compra; receita{" "}
+            <strong>digital</strong> é a que o médico envia pelo sistema Memed ou CRM, com o
+            arquivo salvo na pasta Receitas de {CONFIG_PUBLICA.nomeQuemToma},
+            dentro da pasta do projeto no Drive, e pode ser visualizada ou baixada na aba
+            Receitas. Ao enviar a foto ou o PDF da receita, os dados são lidos e os campos
+            vêm preenchidos para conferência antes de confirmar.
+          </p>
+          <p>
+            <strong>Infusão de imunobiológico:</strong>{" "}
+            {infusao.config
+              ? `o ${infusao.config.medicamento}${infusao.config.dose ? ` (${infusao.config.dose})` : ""} não é estoque nem compra — é ciclo: a cada ${infusao.config.intervaloSemanas} semanas, sessão de ${infusao.config.duracaoHoras} horas${infusao.config.local ? ` no ${infusao.config.local}` : ""}.`
+              : "o medicamento da infusão não é estoque nem compra — é ciclo, com intervalo e local cadastrados na planilha."}{" "}
+            Por enquanto o controle é só de agenda: o cartão na tela Hoje mostra a próxima
+            infusão e, expandido, os detalhes do ciclo e os controles para consultar a
+            agenda ou informar a nova data manualmente — a data da próxima sempre é lançada
+            na agenda. Sem data confirmada, a tela mostra a estimativa (última + intervalo)
+            marcada como estimativa. A infusão também entra na lista para levar ao médico.
+          </p>
+          <p>
+            <strong>Exames:</strong> cada cadastro da aba Exames é uma requisição — médico
+            solicitante, data da solicitação e a lista de exames pedidos. Não é agendado:
+            é só chegar e ir ao laboratório, então o controle é o vencimento da requisição
+            (30 dias da solicitação, ajustável no cadastro) e o status, de pendente para
+            realizado. Requisição <strong>impressa</strong> é a que o médico entrega no
+            consultório, para levar o papel; <strong>digital</strong> é a que ele envia
+            pelo Memed ou CRM. Foto/arquivo da requisição e o resultado em PDF, baixado do
+            site do laboratório, ficam salvos na pasta Exames de {CONFIG_PUBLICA.nomeQuemToma}, dentro da
+            pasta do projeto no Drive, e podem ser visualizados ou baixados na aba Exames.
+            Ao enviar a foto ou o PDF da requisição, médico, data, exames e preparo são
+            lidos e os campos vêm preenchidos para conferência antes de confirmar.
+            Requisição pendente vencendo em até 10 dias aparece recolhida nos avisos da
+            tela Hoje, em &ldquo;Exames para fazer&rdquo;.
+          </p>
+          <p>
+            <strong>Baixa diária:</strong> toda noite o consumo do dia é lançado na planilha
+            considerando que todos os medicamentos foram tomados (os semanais só no dia deles;
+            medicamento em frasco, marcado &ldquo;a conferir&rdquo;, fica fora da conta de
+            comprimidos). Se um dia for
+            diferente, o estoque pode ficar um pouco fora do real até a próxima contagem.
+          </p>
+          <p>
+            <strong>Alertas:</strong> os avisos da tela Hoje seguem regra fechada, igual nos
+            dois lados, agrupados por tipo com a contagem de cada grupo: receitas para
+            resolver (sem registro ou vencida), receita vencendo (10 e 5 dias antes), estoque
+            (14, 3 e 0 dias; item &ldquo;a conferir&rdquo; não entra, fica só no Estoque),
+            exame pendente vencendo em até 10 dias, infusão nos 7 dias anteriores e processo
+            SUS a partir do mês do vencimento. Medicamento SUS (retirar no SUS) tem cadastro próprio (aba Receitas):
+            processo em meses (padrão 6) e receita mensal ou semestral. Na mensal, o aviso
+            é da receita do mês; na semestral, o aviso de renovação
+            aparece a partir do mês em que o processo vence, para levar a nova receita no
+            mês seguinte.
+          </p>
+          <p>
+            <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e
+            neste painel. O painel não confirma doses nem substitui a
+            orientação médica: ele só organiza horários, estoque e receitas a partir do que está
+            cadastrado. Dose ou horário errados na planilha aparecem errados aqui — a correção é
+            sempre no cadastro, com o médico.
+          </p>
+        </section>
+
+        <section className="mt-4 rounded-[var(--radius)] bg-white p-5">
+          <h3 className="text-lg font-bold">⚙️ Manutenção</h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            Baixa um arquivo com o estado atual do projeto (medicações, estoque, receitas e
+            configurações) para conferência e cópia de segurança.
+          </p>
+          <button
+            type="button"
+            onClick={exportar}
+            disabled={!dados}
+            className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50"
+          >
+            Exportar projeto
+          </button>
+        </section>
+
+        <p className="pt-6 text-center text-sm text-[var(--dim)]">
+          Assistente de Medicações · versão {CONFIG_PUBLICA.versao} · código{" "}
+          {CONFIG_PUBLICA.codigoFonte} · {CONFIG_PUBLICA.dataVersao}
+          <br />
+          idealizado por {CONFIG_PUBLICA.nomeQuemCuida}
+        </p>
+      </div>
+    </div>
+  );
+}
