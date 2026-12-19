@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.3 — 19/12/2026
+
+- Aviso de infusão só nos 7 dias anteriores; semanais só no dia da
+  semana do medicamento; avisos logo abaixo da cruz e do Atualizar.
+- Especificação da tela consolidada num estado atual único, sem
+  instruções contraditórias acumuladas.
+
 ## 1.2.2 — 19/12/2026
 
 - Validação de incompatibilidade antes de atualizar: skill instalada,
