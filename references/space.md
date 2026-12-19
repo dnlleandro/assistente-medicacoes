@@ -115,3 +115,23 @@ compartilhar o arquivo direto, baixar a imagem e orientar a anexar.
 - Os botões de menu (Hoje, Estoque, Receitas, Exames, Lista) são os
   primeiros elementos da tela. Abaixo deles, uma linha com o ícone de
   cruz do versículo à esquerda e o botão Atualizar à direita.
+
+## Atualização 1.1.2: cadastro de exame igual nos dois lados
+
+No teste real de 19/12/2026 o cadastro de exame da pessoa abriu em
+popup e sem opção de enviar arquivo, diferente da tela do cuidador.
+As duas telas são a mesma; divergência é defeito:
+
+- Cadastrar exame abre seção expansível na própria aba Exames, nunca
+  popup nem modal.
+- Campos: médico solicitante, data da solicitação, lista de exames,
+  preparo, validade em dias com padrão 30 ajustável.
+- Tipo impressa ou digital, sem pré-seleção; os botões de foto/arquivo
+  só aparecem depois de escolher o tipo.
+- Enviar arquivo sempre disponível: foto ou arquivo da requisição,
+  lido e conferido pela pessoa antes de salvar, guardado na pasta de
+  exames do Drive, com visualizar e baixar depois.
+- Salvar escreve na aba Exames da planilha e só confirma depois de
+  reler; status começa pendente.
+- O mesmo padrão vale para cadastrar receita: seção expansível na aba,
+  nunca popup, com foto/arquivo e conferência antes de salvar.

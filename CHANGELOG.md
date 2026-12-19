@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 — 19/12/2026
+
+- Cadastro de exame igual nos dois lados: seção expansível na aba,
+  nunca popup, com envio de foto/arquivo da requisição e conferência
+  antes de salvar. Mesmo padrão para receita.
+
 ## 1.1.1 — 19/12/2026
 
 - Correção: atualizar executa na hora, com andamento e resultado na
