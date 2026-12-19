@@ -122,3 +122,34 @@ resultado. Correção:
   tela diz que travou, desde quando, e oferece tentar de novo ou pedir
   na conversa. Nunca "em andamento" eterno.
 - Horários mostrados na tela são sempre no fuso da pessoa.
+
+## Correção 1.2.1: executor de atualização não pode morrer em silêncio
+
+Falha repetida em 19/12/2026, duas vezes: aprovada pelo botão, a
+execução guardou a cópia da versão anterior e parou, sem atualizar a
+skill nem reconstruir a tela, marcada "em andamento" sem nenhum agente
+ou construção ativa. Na primeira, a reconstrução falhou no executor sem
+sessão da conversa ("missing session id"). A correção é no executor:
+
+- Ao aprovar pelo botão, o executor conclui a atualização inteira:
+  baixar a versão publicada, comparar diferenças, guardar a anterior,
+  atualizar a skill preservando dados e escolhas, validar a planilha
+  somente em leitura, reconstruir a tela e só então marcar concluído,
+  com a versão nova no rodapé.
+- O executor roda com sessão válida da conversa do início ao fim. Antes
+  de começar, ele confere a sessão; sem sessão, marca falha na hora,
+  com o motivo, em vez de começar e morrer no meio.
+- Cada passo registra progresso com horário. "Em andamento" só existe
+  com agente ou construção realmente ativa por trás.
+- Vigia de andamento: se nenhum passo avançar no prazo combinado, ou
+  se ao reabrir a tela não houver agente nem construção ativa para uma
+  execução marcada em andamento, ela vira travada de verdade na hora,
+  com motivo, desde quando no fuso da pessoa e saída oferecida.
+- Falha em qualquer passo marca falha com o motivo e o passo, mantém a
+  versão anterior funcionando e oferece tentar de novo. Nunca deixar
+  "em andamento" sem ninguém rodando e nunca depender de a pessoa
+  pedir na conversa para concluir.
+- Depois de corrigir o executor, testar ponta a ponta pelo botão numa
+  versão nova e provar: andamento real, conclusão com rodapé na versão
+  nova, verificar atualização instalada = publicada e nenhuma execução
+  pendente ou travada.

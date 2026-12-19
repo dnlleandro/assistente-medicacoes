@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 — 19/12/2026
+
+- Correção do executor de atualização: sessão válida conferida antes
+  de começar, progresso por passo, vigia que marca travado de verdade
+  e falha com motivo. Nunca "em andamento" sem ninguém rodando.
+
 ## 1.2.0 — 19/12/2026
 
 - Ícone de comprimido nos dois lados e girassol fora da tela.
