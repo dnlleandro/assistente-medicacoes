@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.6 — 19/12/2026
+
+- Planilha e pastas criadas sem girassol no nome.
+
 ## 1.2.5 — 19/12/2026
 
 - PDF de receita ou exame é lido e preenche os campos para

@@ -99,7 +99,7 @@ def config_padrao(nome):
 
 
 def criar(nome, titulo, seed):
-    titulo = titulo or f"🌻 Medicações de {nome}"
+    titulo = titulo or f"Medicações de {nome}"
     d = run("spreadsheets", "create", body={"properties": {"title": titulo}})
     sid = d["spreadsheetId"]
     # A planilha nasce com uma aba; renomeia para a primeira e adiciona o resto.
