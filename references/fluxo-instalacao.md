@@ -82,8 +82,9 @@ nunca pede senha. Ao fim, mostrar o resumo: conectado / pulado, item a item.
 - Confirmar os blocos de horário a partir dos medicamentos cadastrados.
 - Combinar confirmação uma hora depois dos blocos da manhã e da tarde;
   noite só lembrete, salvo escolha diferente.
-- Combinar o que acontece sem confirmação: e-mail ao cuidador depois de
-  quanto tempo, e o que o e-mail pode conter (só o aviso, ou também os
+- Combinar o que acontece sem confirmação: aviso no chat de quem
+  cuida depois de quanto tempo, e o que o aviso pode conter (só o
+  aviso, ou também os
   medicamentos do bloco). Decisão da pessoa cuidada.
 
 ## Passo 6 — Alertas

@@ -1,6 +1,6 @@
-# Esquema da planilha — v3.0
+# Esquema da planilha — v3.1
 
-A planilha é a fonte única da verdade. Na v3.0, exames e infusão também
+A planilha é a fonte única da verdade. Na v3.1, exames, infusão e confirmações também
 moram nela (antes viviam só no Space), para o caminho "colar o link"
 carregar todos os dados. O script `scripts/planilha.py` cria e valida
 este esquema.
@@ -29,7 +29,7 @@ este esquema.
   restantes, Etiqueta. Calculado por fórmula a partir de Medicações e
   Movimentos; ninguém digita aqui.
 - **Config** — Chave, Valor. Versão do esquema, nome da pessoa, horários
-  de confirmação e de e-mail, marcos de alerta, validade padrão de
+  de confirmação e de notificação, marcos de alerta, validade padrão de
   requisição, horário da baixa diária e dono das rotinas.
 - **Exportações** — Data, Versão, Quem exportou, Resultado da
   conferência, Observação. Registro das conferências antes de atualização.
@@ -44,7 +44,7 @@ este esquema.
 - Quantidades são números, nunca texto.
 - Abas de cadastro e de fórmula podem ser protegidas pelo dono; quem usa
   no dia a dia escreve em Movimentos, Receitas e Exames.
-- Escolhas pessoais de privacidade (o que o e-mail ao cuidador contém,
+- Escolhas pessoais de privacidade (o que o aviso a quem cuida contém,
   incentivo ligado, resumo semanal) ficam na conta da pessoa, não na
   planilha compartilhada.
 
@@ -54,3 +54,11 @@ Planilha em versão anterior entra pelo validador, que lista abas e colunas
 faltando. A migração faz backup, adiciona o que falta sem tocar nos dados
 existentes, atualiza a versão na Config e relê tudo para conferir. Só com
 o sim da pessoa dona da conta onde a instalação está acontecendo.
+
+## Aba Confirmações (v3.1)
+
+Data, Bloco, Resposta, Horário da resposta, Quem registrou,
+Observação, ID. Quem toma confirma na tela e o registro entra aqui
+após conferência; a rotina de quem cuida lê esta aba para decidir se
+avisa no chat. A Config guarda "notificação de confirmação ativa"
+(sim/não), ligada e desligada na área Administração de quem cuida.

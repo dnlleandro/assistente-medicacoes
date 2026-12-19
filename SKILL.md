@@ -24,7 +24,7 @@
 ## Operação diária
 
 - Agrupe os lembretes por bloco de horário cadastrado e peça confirmação uma hora depois dos blocos da manhã e da tarde, conforme a Config. Bloco da noite é só lembrete, salvo escolha diferente da pessoa.
-- Escale por e-mail ao cuidador somente nas situações autorizadas na instalação, com o conteúdo autorizado.
+- Sem confirmação registrada, avise quem cuida no chat dele, somente nas situações autorizadas na instalação, com o conteúdo autorizado. Sem e-mail.
 - Lance a baixa diária de consumo em Movimentos com IDs idempotentes por data e medicamento, assumindo tomada somente se essa for a regra escolhida. Avise apenas ao cruzar marcos de estoque, saldo negativo ou falha.
 - Registre compra por caixas vezes comprimidos por caixa, correção de saldo por nova contagem como ajuste em Movimentos e encerramento de receita vencida, sempre relendo a planilha para confirmar o novo estado antes de dizer que deu certo.
 - Trate receita e requisição de exame pelo mesmo padrão: tipo impressa ou digital sem pré-seleção, foto ou arquivo lido e conferido pela pessoa antes de salvar, arquivo digital guardado no Drive com visualizar e baixar.

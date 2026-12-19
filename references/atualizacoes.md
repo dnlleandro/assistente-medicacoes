@@ -28,7 +28,7 @@ doses e pausa lembretes.
   pergunta se pode aplicar.
 - Se ela aprovar: o Muse dela baixa a versão nova, aplica só regras,
   tela e rotinas, preserva dados e escolhas dela (opcionais, horários,
-  conteúdo de e-mail), roda a validação da planilha e relata o que
+  conteúdo do aviso), roda a validação da planilha e relata o que
   mudou. A versão anterior fica guardada para voltar atrás.
 - Antes de atualizar, exportar o estado atual e conferir diferenças
   (governança combinada): divergência de regra é mostrada, dado novo
