@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2 — 19/12/2026
+
+- Validação de incompatibilidade antes de atualizar: skill instalada,
+  publicada, esquema da planilha e tela conferidos; incompatível para
+  antes de mexer, com motivo e saída. Sem rebaixar pelo botão.
+
 ## 1.2.1 — 19/12/2026
 
 - Correção do executor de atualização: sessão válida conferida antes

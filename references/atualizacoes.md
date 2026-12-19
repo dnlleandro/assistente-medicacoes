@@ -153,3 +153,29 @@ sessão da conversa ("missing session id"). A correção é no executor:
   versão nova e provar: andamento real, conclusão com rodapé na versão
   nova, verificar atualização instalada = publicada e nenhuma execução
   pendente ou travada.
+
+## Atualização 1.2.2: validação de incompatibilidade de versões
+
+Antes de qualquer atualização, e também ao verificar, validar
+compatibilidade e parar antes de mexer se algo não combinar:
+
+- A skill declara no `skill.yaml` com qual esquema de planilha ela
+  trabalha (mínimo e máximo) e a versão mínima do executor de
+  atualização. A planilha declara sua versão de esquema na Config.
+- Conferir quatro versões: skill instalada, skill publicada, esquema
+  da planilha e tela instalada. Mostrar as quatro no resultado da
+  verificação.
+- Incompatível não atualiza: se a versão publicada exige esquema maior
+  que o da planilha, parar e oferecer a migração de esquema com backup
+  primeiro, executada por um lado só. Se a planilha já está num esquema
+  maior que a skill suporta, parar e dizer que a skill precisa
+  acompanhar antes de qualquer escrita.
+- Nunca rebaixar de versão pelo botão. Voltar atrás só pela cópia
+  guardada, com a mesma validação.
+- Pular versões é permitido, aplicando os changelogs acumulados, desde
+  que a compatibilidade passe em cada salto de esquema no caminho.
+- Divergência entre os dois lados (cuidador numa versão, pessoa em
+  outra) é mostrada como aviso, não erro, enquanto o esquema for o
+  mesmo; rotina continua com o dono único registrado.
+- O resultado da validação fica registrado com horário: compatível ou
+  o motivo exato da incompatibilidade e a saída oferecida.
