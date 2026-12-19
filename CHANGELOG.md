@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 — 19/12/2026
+
+- Imagem da Lista compartilhada igual à apresentação da aba Lista.
+- Botão de cadastrar exame sempre visível na aba Exames.
+- Versículo só com ícone de cruz, sem texto.
+- Título sai do topo e vai para o fim, antes do rodapé; menus são os
+  primeiros, com cruz à esquerda e Atualizar à direita abaixo deles.
+
 ## 1.0.3 — 19/12/2026
 
 - Correção do botão de atualização: tocar sempre verifica de novo no

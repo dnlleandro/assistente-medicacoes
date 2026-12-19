@@ -98,3 +98,20 @@ compartilhar o arquivo direto, baixar a imagem e orientar a anexar.
   e data de destaque.
 - Selos como "a conferir" e "comprar" em rosa claro com texto escuro,
   nunca fundo vermelho com texto branco.
+
+## Atualização 1.1.0: topo limpo, versículo em cruz, exame visível
+
+- A imagem compartilhada da Lista (Salvar, WhatsApp e E-mail) é
+  exatamente a mesma apresentação da aba Lista na tela: mesmo título,
+  mesmas seções, mesmos medicamentos, doses e horários, na mesma ordem
+  e com a mesma cara. Nada de formato diferente para compartilhar.
+- A aba Exames mostra sempre, para a pessoa cuidada e para o cuidador, o
+  botão de cadastrar exame/requisição, visível sem precisar procurar.
+  Ela cadastra exames; botão ausente é defeito.
+- Versículo é só o ícone de cruz ✝️, sem texto ao lado.
+- O título com girassol sai do topo, porque o nome já aparece na barra
+  do aplicativo. Ele fica no fim da tela, logo antes do texto
+  "Assistente de medicações" do rodapé.
+- Os botões de menu (Hoje, Estoque, Receitas, Exames, Lista) são os
+  primeiros elementos da tela. Abaixo deles, uma linha com o ícone de
+  cruz do versículo à esquerda e o botão Atualizar à direita.
