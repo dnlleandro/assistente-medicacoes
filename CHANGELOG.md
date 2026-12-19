@@ -1,0 +1,12 @@
+# Changelog
+
+## 1.0.0 — 19/12/2026
+
+- Primeira versão instalável: instalador em 11 etapas, modo do zero e
+  modo com link de planilha existente.
+- Esquema de planilha v3.0: medicamentos, movimentos, receitas com tipo
+  impressa/digital, exames, infusões, estoque por fórmula e config.
+- Tela com Hoje, Estoque, Receitas, Exames e Lista, com identidade
+  visual definida.
+- Governança de atualizações: dados sincronizam pela planilha; método
+  só muda por versão publicada e aprovada pela pessoa.
