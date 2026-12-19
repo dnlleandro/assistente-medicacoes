@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.4 — 19/12/2026
+
+- Regras de avisos determinísticas e iguais nos dois lados, com
+  conferência de conformidade antes de concluir atualização: mesma
+  planilha e mesma data, mesmos avisos e mesma contagem.
+
 ## 1.2.3 — 19/12/2026
 
 - Aviso de infusão só nos 7 dias anteriores; semanais só no dia da
