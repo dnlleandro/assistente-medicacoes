@@ -2,11 +2,12 @@
 // quem cuida e quem toma — copiam este mesmo fonte; só a configuração
 // (server/src/config.ts e config-publica.ts: papel, nomes, IDs) muda
 // entre instalações. Lê a planilha Google das medicações (fonte da
-// verdade, esquema v3.0) pelo conector Google Sheets, via agente, e
+// verdade, esquema v3.1) pelo conector Google Sheets, via agente, e
 // guarda um retrato (snapshot) no banco para a tela abrir rápido.
 // Exames e infusão também moram na planilha (abas Exames e Infusões); o
 // banco interno é só cache do retrato e registro de operações, nunca a
-// fonte. As escritas (compra, receita, exame, infusão) vão pelo agente,
+// fonte. As escritas (compra, receita, exame, infusão, confirmação de
+// dose e o liga/desliga da notificação) vão pelo agente,
 // que escreve na planilha e depois relê chamando salvarSnapshot — a
 // operação só conta como concluída quando a releitura confirma.
 //
@@ -41,6 +42,10 @@ const PASTA_RECEITAS_ID = CONFIG.pastaReceitasId;
 const PASTA_PROJETO_ID = CONFIG.pastaProjetoId;
 const PASTA_EXAMES_ID = CONFIG.pastaExamesId;
 const REFRESH_KEY = "planilha";
+// Chave da Config (v3.1) que liga/desliga o serviço de notificação de
+// confirmação: "sim" = ligado. Quem cuida muda pela Administração da
+// tela; a rotina de conferência lê esta chave antes de avisar.
+const CHAVE_NOTIFICACAO = "notificação de confirmação ativa";
 const FUSO = CONFIG.fuso;
 const STALE_MS = 60 * 60 * 1000;
 
@@ -97,10 +102,24 @@ const receitaSchema = z.object({
   tipo: texto,
 });
 
+// Aba Confirmações (v3.1): uma linha por confirmação de bloco — Data,
+// Bloco, Resposta ("tomou"/"não tomou"), Horário da resposta, Quem
+// registrou, Observação, ID. É a ponte entre os dois lados: quem toma
+// confirma na tela dela, o registro cai aqui, e a rotina de quem cuida
+// confere esta aba para avisar no Muse dele se faltar confirmação —
+// sem e-mail. dataHora/medicamento são o formato antigo (linhas de
+// Movimentos com Tipo "confirma", antes da aba própria): ficam para o
+// retrato guardado continuar legível até a primeira releitura na v3.1.
 const confirmacaoSchema = z.object({
+  data: texto,
+  bloco: texto,
+  resposta: texto,
+  horarioResposta: texto,
+  quemRegistrou: texto,
+  observacao: texto,
+  id: texto,
   dataHora: texto,
   medicamento: texto,
-  observacao: texto,
 });
 
 // Aba Exames (v3.0): uma linha por requisição. Valores exatamente como nas
@@ -348,7 +367,7 @@ function instrucoesLeitura(): string {
   return [
     `Leia a planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) com o conector Google Sheets:`,
     `/opt/hatch/bin/hatch_gws_cli sheets spreadsheets values get --params '{"spreadsheetId":"${PLANILHA_ID}","range":"<ABA>"}'`,
-    `para as abas: "Medicações!A1:N100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Config!A1:B50" e "Movimentos!A1:G1000".`,
+    `para as abas: "Medicações!A1:N100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Config!A1:B50" e "Movimentos!A1:G1000".`,
     `Depois chame a ação salvarSnapshot deste Space com os valores EXATAMENTE como estão nas células (texto, sem converter números, sem inventar nada), pulando a linha de cabeçalho de cada aba:`,
     `- medicacoes: colunas Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em → medicamento, dose, cpPorDose, horarios, frequencia, controlado, status, consumoCpDia, totalDia, observacao, sus, processoSusMeses, receitaSus, processoSusVenceEm. Célula vazia ou ausente = "".`,
     `- estoque: Medicamento, Saldo registrado (cp), Consumo cp/dia, Dias restantes, Etiqueta → medicamento, saldoCp, consumoCpDia, diasRestantes, etiqueta.`,
@@ -356,7 +375,7 @@ function instrucoesLeitura(): string {
     `- exames: ID, Médico solicitante, Data solicitação, Validade (dias), Vence em, Tipo, Exames pedidos, Preparo, Status, Data realização, Laboratório, Requisição (link Drive), Resultado (link Drive), Observação → id, medico, dataSolicitacao, validadeDias, venceEm, tipo, exames, preparo, status, dataRealizacao, laboratorio, requisicaoLink, resultadoLink, observacao. Uma linha por requisição, todas as linhas com ID preenchido; "Exames pedidos" vem com as quebras de linha exatamente como na célula.`,
     `- infusoes: Medicamento, Dose, Local, Duração sessão (h), Intervalo (semanas), Última infusão, Próxima infusão, Observação → medicamento, dose, local, duracaoHoras, intervaloSemanas, ultimaInfusao, proximaInfusao, observacao. Traga a(s) linha(s) de dados da aba.`,
     `- config: pares Chave/Valor → {chave, valor}.`,
-    `- confirmacoes: só as linhas de Movimentos cujo Tipo contém "confirma" → {dataHora: coluna Data/hora, medicamento, observacao}. Se não houver nenhuma, lista vazia.`,
+    `- confirmacoes: linhas da aba Confirmações → Data, Bloco, Resposta, Horário da resposta, Quem registrou, Observação, ID → data, bloco, resposta, horarioResposta, quemRegistrou, observacao, id. Todas as linhas com Data ou ID preenchido; se a aba estiver vazia, lista vazia. Não use mais as linhas de Movimentos para isto.`,
     `- movimentosTotal: quantidade total de linhas retornadas na leitura de Movimentos, incluindo o cabeçalho. Conte exatamente; não estime.`,
     `Leia todas as abas nesta execução, depois de qualquer escrita que você tenha feito. Nunca reaproveite valores de uma leitura anterior, principalmente saldos da aba Estoque: se você acabou de registrar uma compra, o saldo relido já tem que incluí-la.`,
     `Se a leitura falhar, não chame salvarSnapshot com dados inventados; apenas encerre relatando a falha.`,
@@ -365,7 +384,12 @@ function instrucoesLeitura(): string {
 
 async function lerSnapshot(
   ctx: Ctx,
-): Promise<{ dados: Snapshot; fetchedAt: Date; temAbasV3: boolean } | null> {
+): Promise<{
+  dados: Snapshot;
+  fetchedAt: Date;
+  temAbasV3: boolean;
+  temChaveNotificacao: boolean;
+} | null> {
   const db = ctx.db<typeof schema>();
   const [row] = await db.select().from(schema.snapshot).where(eq(schema.snapshot.id, 1));
   if (!row) return null;
@@ -378,6 +402,12 @@ async function lerSnapshot(
     // Retrato de antes da v3.0 não tem as abas Exames/Infusões: a primeira
     // abertura depois da migração relê a planilha sozinha para buscá-las.
     temAbasV3: Array.isArray(bruto.exames) && Array.isArray(bruto.infusoes),
+    // Retrato de antes da v3.1 não conhece a chave da notificação de
+    // confirmação na Config: a primeira abertura depois da atualização
+    // relê a planilha para a Administração mostrar o estado real.
+    temChaveNotificacao: parsed.data.config.some(
+      (c) => c.chave.trim().toLowerCase() === CHAVE_NOTIFICACAO,
+    ),
   };
 }
 
@@ -477,7 +507,9 @@ type Verificacao =
       campos?: Record<string, string>;
     }
   | { tipo: "infusao-proxima"; proximaInfusao: string }
-  | { tipo: "infusao-cadastro"; campos: Record<string, string> };
+  | { tipo: "infusao-cadastro"; campos: Record<string, string> }
+  | { tipo: "confirmacao-presente"; id: string }
+  | { tipo: "config-valor"; chave: string; valor: string };
 
 function campoConfere(esperado: string, lido: string): boolean {
   const a = esperado.trim().replace(/\s+/g, " ").toLowerCase();
@@ -498,6 +530,15 @@ function camposConferem(
 }
 
 function verificacaoConfere(verificacao: Verificacao, dados: Snapshot): boolean {
+  if (verificacao.tipo === "confirmacao-presente") {
+    return dados.confirmacoes.some((c) => c.id.trim() === verificacao.id);
+  }
+  if (verificacao.tipo === "config-valor") {
+    const linha = dados.config.find(
+      (c) => c.chave.trim().toLowerCase() === verificacao.chave,
+    );
+    return Boolean(linha && campoConfere(verificacao.valor, linha.valor));
+  }
   if (verificacao.tipo === "infusao-proxima") {
     const linha = (dados.infusoes ?? []).find((i) => i.medicamento.trim());
     return Boolean(
@@ -551,7 +592,9 @@ async function criarOperacao(
     | "exame"
     | "exame-arquivo"
     | "infusao"
-    | "infusao-agenda",
+    | "infusao-agenda"
+    | "confirmacao-dose"
+    | "administracao-notificacao",
   detalhe: string,
   mensagem: (operacaoId: number) => string,
   extras?: {
@@ -703,8 +746,9 @@ function extensaoArquivo(mimeType: string | undefined): string {
 // ---- Atualização do assistente (skill publicada no GitHub) ----
 // Versão do método instalada nesta tela: vem da configuração
 // (config-publica.ts), a mesma que o rodapé mostra, junto do papel e do
-// código curto de conferência do fonte. O esquema da planilha continua
-// v3.0. 1.3.0 é a unificação dos dois lados num código-fonte de
+// código curto de conferência do fonte. O esquema da planilha é o
+// v3.1 (aba Confirmações + chave da notificação na Config). 1.3.0 é a
+// unificação dos dois lados num código-fonte de
 // referência único, com o papel (quem cuida / quem toma) como
 // parâmetro de configuração.
 const VERSAO_INSTALADA = CONFIG.versao;
@@ -909,11 +953,20 @@ async function esquemaDaPlanilha(ctx: Ctx): Promise<string | null> {
   if (!linha) return null;
   try {
     const retrato = snapshotSchema.parse(JSON.parse(linha.payload));
-    for (const item of retrato.config) {
-      if (/esquema|vers/i.test(item.chave)) {
-        const m = item.valor.match(/(\d+\.\d+)/);
-        if (m?.[1]) return m[1];
-      }
+    // A migração de esquema acrescenta a linha nova na Config sem apagar
+    // a antiga (ex.: "versão do esquema" v3.0 e v3.1 convivem): vale a
+    // maior versão entre as chaves de esquema, nunca a primeira achada —
+    // senão a atualização para uma skill que exige o esquema novo para
+    // como incompatível com a planilha já migrada.
+    const versoes = (padrao: RegExp) =>
+      retrato.config
+        .filter((item) => padrao.test(item.chave))
+        .map((item) => item.valor.match(/(\d+\.\d+)/)?.[1])
+        .filter((v): v is string => Boolean(v));
+    const candidatas = versoes(/esquema/i);
+    const lista = candidatas.length > 0 ? candidatas : versoes(/vers/i);
+    if (lista.length > 0) {
+      return lista.sort((a, b) => compararVersoes(b, a))[0] ?? null;
     }
   } catch {
     return null;
@@ -978,7 +1031,7 @@ async function dispararExecutor(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const resultado = await ctx.agent.spawnTask(
     [
-      `Você é o executor da atualização do assistente de medicações deste Space (slug ${CONFIG.slugSpace}), aprovada pelo botão da tela${retomada ? " e retomada pelo vigia porque a execução anterior parou sem registrar progresso" : ""}. Atualize direto para a versão ${alvo} da skill publicada em ${REPO_ASSISTENTE}, sem mudar dados da planilha, escolhas nem o dono das rotinas (lembretes, e-mails e baixa diária continuam como estão; não duplique nem pare rotina nenhuma). Não dependa de ninguém pedir na conversa: conclua tudo nesta execução.`,
+      `Você é o executor da atualização do assistente de medicações deste Space (slug ${CONFIG.slugSpace}), aprovada pelo botão da tela${retomada ? " e retomada pelo vigia porque a execução anterior parou sem registrar progresso" : ""}. Atualize direto para a versão ${alvo} da skill publicada em ${REPO_ASSISTENTE}, sem mudar dados da planilha, escolhas nem o dono das rotinas (lembretes, notificação de confirmação e baixa diária continuam como estão; não duplique nem pare rotina nenhuma). Não dependa de ninguém pedir na conversa: conclua tudo nesta execução.`,
       `Regras do executor, sem exceção: (1) antes de cada passo, chame a ação registrarProgressoAtualizacao deste Space com a etapa do passo — é assim que a tela sabe que você está rodando; (2) se qualquer passo falhar, chame imediatamente concluirAtualizacaoAssistente com versao "${alvo}" e erro "passo N: <motivo>" e pare — nunca termine em silêncio nem deixe "em andamento" sem ninguém rodando; (3) só considere feito quando concluirAtualizacaoAssistente retornar status "concluida".`,
       `Passo 0 — sessão válida: confirme se você consegue reconstruir esta tela (editar o artefato ${CONFIG.slugSpace}). Provado em 19/12/2026: o executor isolado NÃO tem ferramenta de edição/reconstrução do artefato (só listar/invocar ações e status) — foi essa a causa das mortes em silêncio ("missing session id"). Se você não tiver a ferramenta, NÃO aborte e NÃO morra em silêncio: execute os passos 1 a 3 normalmente e, no passo 4, passe a reconstrução ao agente principal automaticamente (abaixo). Só registre falha no passo 0 se nem os passos 1 a 3 forem possíveis.`,
       `Passo 1 — registrarProgressoAtualizacao etapa "baixando a versão ${alvo}, validando compatibilidade e comparando diferenças"; baixe a skill publicada e valide a compatibilidade antes de mexer: skill instalada, skill publicada, esquema da planilha na Config e tela instalada, contra o bloco compatibilidade do skill.yaml publicado (esquema mínimo/máximo e executor mínimo). Incompatível para aqui, com motivo e saída registrados pela regra (2); nunca rebaixe de versão. Compatível, compare as diferenças e guarde uma cópia completa da versão anterior para voltar atrás.`,
@@ -1119,10 +1172,11 @@ function entradaLeitura(args: LeituraDocumento): {
 // Estoque somente leitura para quem toma: registrar compra e corrigir
 // saldo são de quem cuida — a tela esconde os formulários e o servidor
 // recusa, para o papel valer mesmo fora da tela.
-function exigirQuemCuida(acao: string): void {
+function exigirQuemCuida(acao: string, contexto?: string): void {
   if (CONFIG.papel !== "quem-cuida") {
     throw new Error(
-      `${acao} fica com quem cuida: nesta instalação (quem toma) o Estoque é somente leitura.`,
+      contexto ??
+        `${acao} fica com quem cuida: nesta instalação (quem toma) o Estoque é somente leitura.`,
     );
   }
 }
@@ -1143,11 +1197,12 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const atual = await lerSnapshot(ctx);
-      // Primeira abertura depois da migração v3.0 (retrato ainda sem as
-      // abas Exames/Infusões) ou sem retrato nenhum: relê a planilha em
+      // Primeira abertura depois da migração v3.0/v3.1 (retrato ainda sem
+      // as abas Exames/Infusões ou sem a chave da notificação) ou sem
+      // retrato nenhum: relê a planilha em
       // segundo plano para a tela buscar os dados novos. Fora isso, a tela
       // continua sem se atualizar sozinha, como quem cuida pediu.
-      if (!atual || !atual.temAbasV3) {
+      if (!atual || !atual.temAbasV3 || !atual.temChaveNotificacao) {
         try {
           await iniciarAtualizacao(ctx, true);
         } catch {
@@ -1364,6 +1419,133 @@ export const Actions = {
         await marcarConcluida(opAtual.id);
       }
       return { ok: true };
+    },
+  }),
+
+  // Confirmação de dose (1.4.0): quem toma confirma o bloco na tela,
+  // confere na tela de conferência e o registro vai para a aba
+  // Confirmações da planilha (v3.1) pelo agente — só conta como feito
+  // quando a releitura mostrar a linha com este ID. É esse registro que
+  // a rotina de quem cuida confere para avisar no Muse dele se faltar
+  // confirmação, no lugar do e-mail. Quem cuida também pode registrar
+  // (ex.: ela avisou por telefone); a coluna Quem registrou diz quem foi.
+  confirmarDose: defineAction({
+    description:
+      "Registra a confirmação de um bloco de medicação (tomou ou não tomou) na aba Confirmações da planilha, pelo agente, com data, horário da resposta e quem registrou, e relê a planilha para confirmar. É o registro que a notificação de quem cuida confere, sem e-mail.",
+    request: z.object({
+      bloco: z
+        .string()
+        .trim()
+        .regex(/^\d{1,2}:\d{2}$/, "Bloco no formato hh:mm"),
+      resposta: z.enum(["tomou", "não tomou"]),
+      observacao: z.string().trim().max(300).default(""),
+    }),
+    response: z.object({ operacaoId: z.number() }),
+    async handler(ctx, args) {
+      const [h = "0", m = "00"] = args.bloco.split(":");
+      const bloco = `${h.padStart(2, "0")}:${m}`;
+      // O bloco precisa existir no cadastro atual: confirmação de horário
+      // que não é bloco nenhum não entra na planilha.
+      const atual = await lerSnapshot(ctx);
+      if (atual) {
+        const blocos = new Set<string>();
+        for (const med of atual.dados.medicacoes) {
+          if (med.status.toLowerCase() !== "ativo") continue;
+          for (const parte of med.horarios.split(",")) {
+            const horario = parte.trim();
+            if (/^\d{1,2}:\d{2}$/.test(horario)) {
+              const [bh = "0", bm = "00"] = horario.split(":");
+              blocos.add(`${bh.padStart(2, "0")}:${bm}`);
+            }
+          }
+        }
+        if (blocos.size > 0 && !blocos.has(bloco)) {
+          throw new Error(
+            `O bloco das ${bloco} não está no cadastro atual. Toque em Atualizar e tente de novo.`,
+          );
+        }
+      }
+      const { data, hora } = agoraSP();
+      const quemRegistrou =
+        CONFIG.papel === "quem-cuida"
+          ? CONFIG.nomeQuemCuida
+          : CONFIG.nomeQuemToma;
+      // ID por data + bloco + resposta: tocar duas vezes na mesma
+      // confirmação não duplica a linha; "não tomou" e depois "tomou"
+      // são registros diferentes e os dois ficam (vale o mais recente).
+      const idConfirmacao = `confirmacao-${data.replaceAll("/", "")}-${bloco.replace(":", "")}-${slugTexto(args.resposta)}`;
+      const linha = JSON.stringify([
+        [
+          data,
+          bloco,
+          args.resposta,
+          hora,
+          quemRegistrou,
+          args.observacao,
+          idConfirmacao,
+        ],
+      ]);
+      return criarOperacao(
+        ctx,
+        "confirmacao-dose",
+        `Confirmação do bloco das ${bloco}: ${args.resposta}`,
+        (operacaoId) =>
+          [
+            `Registre uma confirmação de dose na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            ``,
+            `1. Leia "Confirmações!A1:G500". Se já existir uma linha com ID "${idConfirmacao}" na coluna G, NÃO crie outra: a confirmação já está registrada; siga direto para a releitura final.`,
+            `2. Senão, ache a primeira linha totalmente vazia (número N) e escreva nela, com spreadsheets values update, range "Confirmações!A{N}:G{N}", valueInputOption "RAW", values: ${linha} (Data, Bloco, Resposta, Horário da resposta, Quem registrou, Observação, ID). NUNCA edite nem apague linhas existentes da aba Confirmações.`,
+            `3. Leia a linha de volta para confirmar que gravou. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Confirmações relida a linha com ID "${idConfirmacao}".`,
+            ``,
+            instrucoesLeitura(),
+          ].join("\n"),
+        { verificacao: { tipo: "confirmacao-presente", id: idConfirmacao } },
+      );
+    },
+  }),
+
+  // Administração (1.4.0, só quem cuida): liga/desliga o serviço de
+  // notificação de confirmação gravando "sim"/"não" na chave da Config.
+  // A rotina de conferência de quem cuida lê essa chave antes de avisar
+  // no Muse dele; desligado, nenhum aviso de falta de confirmação sai.
+  // Sem e-mail em nenhum dos estados.
+  definirNotificacaoConfirmacao: defineAction({
+    description:
+      "Liga ou desliga, na Administração de quem cuida, o serviço de notificação de confirmação, gravando sim/não na chave 'notificação de confirmação ativa' da aba Config da planilha pelo agente, e relê a planilha para confirmar. Só quem cuida pode mudar.",
+    request: z.object({ ativa: z.boolean() }),
+    response: z.object({ operacaoId: z.number() }),
+    async handler(ctx, args) {
+      exigirQuemCuida(
+        "Administração",
+        "A Administração fica com quem cuida: nesta instalação (quem toma) o serviço de notificação não pode ser ligado nem desligado.",
+      );
+      const valor = args.ativa ? "sim" : "não";
+      return criarOperacao(
+        ctx,
+        "administracao-notificacao",
+        args.ativa
+          ? "Ligando a notificação de confirmação"
+          : "Desligando a notificação de confirmação",
+        (operacaoId) =>
+          [
+            `Atualize a chave da notificação de confirmação na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            ``,
+            `1. Leia "Config!A1:B100" e ache a linha (número R, contando o cabeçalho) cuja coluna A, sem espaços nas pontas e sem diferenciar maiúsculas, é "${CHAVE_NOTIFICACAO}".`,
+            `2. Achando a linha, escreva só a célula do valor: spreadsheets values update, range "Config!B{R}", valueInputOption "RAW", values: [["${valor}"]]. Não altere a chave nem nenhuma outra célula. Se a chave ainda não existir, escreva na primeira linha totalmente vazia (número N): range "Config!A{N}:B{N}", RAW, values: [["${CHAVE_NOTIFICACAO}", "${valor}"]].`,
+            `3. Leia a célula de volta para confirmar que ficou "${valor}". Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na Config relida a chave "${CHAVE_NOTIFICACAO}" com valor "${valor}".`,
+            ``,
+            instrucoesLeitura(),
+          ].join("\n"),
+        {
+          verificacao: {
+            tipo: "config-valor",
+            chave: CHAVE_NOTIFICACAO,
+            valor,
+          },
+        },
+      );
     },
   }),
 

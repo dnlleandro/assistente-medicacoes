@@ -14,7 +14,7 @@ type Snapshot = NonNullable<Dados["dados"]>;
 type Infusao = Dados["infusao"];
 type Exame = Dados["exames"][number];
 type Medicacao = Snapshot["medicacoes"][number];
-type Aba = "hoje" | "estoque" | "receitas" | "exames" | "lista";
+type Aba = "hoje" | "estoque" | "receitas" | "exames" | "lista" | "administracao";
 
 // Papel, versão, código de conferência do fonte, título e nomes vêm da
 // configuração da instalação (server/src/config-publica.ts) — este é o
@@ -392,7 +392,11 @@ function abaGuardada(): { aba: Aba; scrollY: number; restaurada: boolean } {
         scrollY?: number;
         ts?: number;
       };
-      const abas: Aba[] = ["hoje", "estoque", "receitas", "exames", "lista"];
+      // Administração só existe para quem cuida: aba guardada de outra
+      // instalação (quem toma) nunca restaura para ela.
+      const abas: Aba[] = QUEM_CUIDA
+        ? ["hoje", "estoque", "receitas", "exames", "lista", "administracao"]
+        : ["hoje", "estoque", "receitas", "exames", "lista"];
       if (
         salvo.aba &&
         abas.includes(salvo.aba as Aba) &&
@@ -484,6 +488,8 @@ export function App() {
       x.operacoes.map((op) => `${op.id}:${op.status}`).join(","),
       JSON.stringify(x.infusao),
       JSON.stringify(x.exames),
+      JSON.stringify(x.dados?.confirmacoes ?? []),
+      JSON.stringify(x.dados?.config ?? []),
     ].join("|");
   const armarAcompanhamento = () => {
     aguardandoBase.current = exibido ? assinatura(exibido) : null;
@@ -712,6 +718,26 @@ export function App() {
           ))}
         </nav>
 
+        {/* Administração: área só de quem cuida (liga/desliga a
+            notificação de confirmação). Fora da barra de abas para o
+            menu ficar igual nos dois lados; quem toma nem vê o botão. */}
+        {QUEM_CUIDA && (
+          <div className="mb-3 flex justify-end">
+            <button
+              type="button"
+              aria-pressed={aba === "administracao"}
+              onClick={() => setAba("administracao")}
+              className={`rounded-full px-4 py-1.5 text-sm font-bold ${
+                aba === "administracao"
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "bg-white text-[var(--dim)]"
+              }`}
+            >
+              ⚙️ Administração
+            </button>
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-3 pb-4">
           <BotaoVersiculo />
           <div className="flex items-center gap-3 text-sm text-[var(--dim)]">
@@ -851,6 +877,13 @@ export function App() {
             infusao={exibido?.infusao ?? { config: null, historico: [] }}
           />
         )}
+        {dados && QUEM_CUIDA && aba === "administracao" && (
+          <Administracao
+            dados={dados}
+            operacoes={operacoes}
+            acompanharOperacao={acompanharOperacao}
+          />
+        )}
 
         <footer className="pt-8 pb-safe text-center">
           <button
@@ -902,22 +935,51 @@ function Hoje({
   // atual, mostrando só os daquele dia (só os daquele dia da semana).
   const semanalHoje = semanais.filter((s) => s.diaSemana === agora.diaSemana);
 
+  // Confirmações de hoje da aba Confirmações (v3.1): Data, Bloco,
+  // Resposta, Horário da resposta, Quem registrou. Linha antiga (antes
+  // da aba própria) só tem dataHora/medicamento/observação — continua
+  // contando até a primeira releitura na v3.1.
   const confirmacoesHoje = dados.confirmacoes.filter((c) => {
-    const d = parseDataBR(c.dataHora);
+    const d = parseDataBR(c.data || c.dataHora);
     return d && diasEntre(agora.data, d) === 0;
   });
-  // Horário confirmado hoje: a confirmação registrada menciona o bloco
-  // (ex.: "08:00" ou "8h"). Sem menção ao horário, não dá para atribuir a
-  // confirmação a um bloco específico — aí quem recolhe é o relógio.
+  const normalizarHorario = (valor: string) => {
+    const [h = "0", m = "00"] = valor.trim().split(":");
+    return `${h.padStart(2, "0")}:${m}`;
+  };
+  // Bloco confirmado hoje: linha da aba Confirmações com este bloco e
+  // resposta "tomou". No formato antigo, a confirmação menciona o bloco
+  // (ex.: "08:00" ou "8h"); sem menção ao horário, não dá para atribuir
+  // a um bloco específico — aí quem recolhe é o relógio.
+  // Vale o registro mais recente do bloco no dia: "não tomou" e depois
+  // "tomou" (ou o inverso) são linhas diferentes na aba Confirmações, e
+  // o estado exibido é o da última — pela ordem da planilha, que é a
+  // ordem em que foram registradas.
+  const ultimaRespostaBloco = (horario: string): string | null => {
+    const alvo = normalizarHorario(horario);
+    const doBloco = confirmacoesHoje.filter(
+      (c) => c.bloco && normalizarHorario(c.bloco) === alvo,
+    );
+    const ultima = doBloco[doBloco.length - 1];
+    return ultima ? ultima.resposta.trim().toLowerCase() : null;
+  };
   const horarioConfirmado = (horario: string) => {
+    const ultima = ultimaRespostaBloco(horario);
+    if (ultima !== null) return ultima === "tomou";
     const [h = "0", m = "00"] = horario.split(":");
     const padrao = new RegExp(
       `(^|\\D)0?${Number(h)}:${m}(\\D|$)${m === "00" ? `|(^|\\D)0?${Number(h)}h(\\D|$)` : ""}`,
     );
-    return confirmacoesHoje.some((c) =>
-      padrao.test(`${c.medicamento} ${c.observacao}`.toLowerCase()),
+    return confirmacoesHoje.some(
+      (c) =>
+        !c.bloco &&
+        padrao.test(`${c.medicamento} ${c.observacao}`.toLowerCase()),
     );
   };
+  // "Não tomou" é o registro mais recente do bloco hoje (ainda dá para
+  // confirmar que tomou depois; aí o estado vira confirmado).
+  const horarioNaoTomou = (horario: string) =>
+    ultimaRespostaBloco(horario)?.startsWith("não") ?? false;
   // Blocos que já passaram do horário, ou já confirmados, vão recolhidos
   // para o fim da lista; os que ainda vêm ficam abertos, próximo primeiro.
   const [blocosAbertos, setBlocosAbertos] = useState<ReadonlySet<string>>(new Set());
@@ -1241,9 +1303,10 @@ function Hoje({
             <p className="font-semibold">✅ Confirmações registradas hoje</p>
             <ul className="mt-1 space-y-0.5">
               {confirmacoesHoje.map((c, i) => (
-                <li key={i}>
-                  {c.dataHora}
-                  {c.medicamento ? ` — ${c.medicamento}` : ""}
+                <li key={c.id || i}>
+                  {c.bloco
+                    ? `${c.bloco} — ${c.resposta}${c.horarioResposta ? ` às ${c.horarioResposta}` : ""}${c.quemRegistrou ? ` · registrado por ${c.quemRegistrou}` : ""}`
+                    : `${c.dataHora}${c.medicamento ? ` — ${c.medicamento}` : ""}`}
                   {c.observacao ? ` (${c.observacao})` : ""}
                 </li>
               ))}
@@ -1340,6 +1403,11 @@ function Hoje({
                   </li>
                 ))}
               </ul>
+              <ConfirmarBloco
+                bloco={bloco.horario}
+                naoTomouRegistrado={horarioNaoTomou(bloco.horario)}
+                acompanharOperacao={acompanharOperacao}
+              />
             </article>
           );
         })}
@@ -1387,24 +1455,300 @@ function Hoje({
                     </button>
                   </h2>
                   {aberto && (
-                    <ul className="mt-1 divide-y divide-[var(--border)]">
-                      {bloco.itens.map((med) => (
-                        <li
-                          key={med.medicamento}
-                          className="flex justify-between gap-3 py-2"
-                        >
-                          <span className="font-medium">{med.medicamento}</span>
-                          <span className="text-right text-sm text-[var(--dim)]">
-                            {descricaoDose(med)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    <>
+                      <ul className="mt-1 divide-y divide-[var(--border)]">
+                        {bloco.itens.map((med) => (
+                          <li
+                            key={med.medicamento}
+                            className="flex justify-between gap-3 py-2"
+                          >
+                            <span className="font-medium">{med.medicamento}</span>
+                            <span className="text-right text-sm text-[var(--dim)]">
+                              {descricaoDose(med)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                      {!confirmado && (
+                        <ConfirmarBloco
+                          bloco={bloco.horario}
+                          naoTomouRegistrado={horarioNaoTomou(bloco.horario)}
+                          acompanharOperacao={acompanharOperacao}
+                        />
+                      )}
+                    </>
                   )}
                 </article>
               );
             })}
           </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// ---- Confirmação de dose (1.4.0) ----
+// Quem toma confirma o bloco aqui na tela; antes de registrar, uma
+// conferência curta ("Registrar que tomou o bloco das 14:00?"). O
+// registro vai para a aba Confirmações da planilha e só conta como
+// feito quando a releitura mostrar a linha — é ele que a notificação
+// de quem cuida confere, no lugar do e-mail. Quem cuida também pode
+// registrar da tela dele; a planilha guarda quem registrou.
+function ConfirmarBloco({
+  bloco,
+  naoTomouRegistrado,
+  acompanharOperacao,
+}: {
+  bloco: string;
+  naoTomouRegistrado: boolean;
+  acompanharOperacao: () => void;
+}) {
+  const [conferindo, setConferindo] = useState<"tomou" | "não tomou" | null>(
+    null,
+  );
+  const [observacao, setObservacao] = useState("");
+  const [erro, setErro] = useState("");
+  const [registrando, setRegistrando] = useState(false);
+
+  const confirmar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
+    mutationFn: (args: {
+      bloco: string;
+      resposta: "tomou" | "não tomou";
+      observacao: string;
+    }) => api.confirmarDose(args),
+    onSuccess: () => {
+      setRegistrando(true);
+      setConferindo(null);
+      setObservacao("");
+      acompanharOperacao();
+    },
+    onError: (e) =>
+      setErro(
+        e instanceof Error
+          ? e.message
+          : "Não consegui registrar a confirmação. Tente de novo.",
+      ),
+  });
+
+  if (registrando) {
+    return (
+      <p className="mt-3 text-sm font-medium" aria-live="polite">
+        ⏳ Registrando a confirmação do bloco das {bloco} na planilha…
+      </p>
+    );
+  }
+
+  if (conferindo) {
+    return (
+      <div className="mt-3 rounded-xl bg-[var(--bg)] px-3 py-3">
+        <p className="font-semibold">
+          Registrar que {conferindo === "tomou" ? "tomou" : "não tomou"} o
+          bloco das {bloco}?
+        </p>
+        <label className="mt-2 block text-sm text-[var(--dim)]">
+          Observação (opcional)
+          <input
+            {...FIELDS.confirmarDose.observacao}
+            aria-label="Observação (opcional)"
+            value={observacao}
+            onChange={(e) => setObservacao(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)]"
+          />
+        </label>
+        {erro && (
+          <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+            {erro}
+          </p>
+        )}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={confirmar.isPending}
+            onClick={() =>
+              confirmar.mutate({ bloco, resposta: conferindo, observacao })
+            }
+            className="rounded-full bg-[var(--accent)] px-4 py-2 font-bold text-[var(--on-accent)] disabled:opacity-50"
+          >
+            {confirmar.isPending ? "Registrando…" : "Confirmar registro"}
+          </button>
+          <button
+            type="button"
+            disabled={confirmar.isPending}
+            onClick={() => {
+              setConferindo(null);
+              setErro("");
+            }}
+            className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-3">
+      {naoTomouRegistrado && (
+        <p className="mb-2 text-sm font-medium text-[#a33b3b]">
+          Registrado como não tomou hoje. Se tomar depois, confirme aqui.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setConferindo("tomou")}
+          className="rounded-full bg-[var(--accent)] px-4 py-2 font-bold text-[var(--on-accent)]"
+        >
+          ✅ Confirmar que tomou
+        </button>
+        {!naoTomouRegistrado && (
+          <button
+            type="button"
+            onClick={() => setConferindo("não tomou")}
+            className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
+          >
+            Não tomou
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---- Administração (1.4.0, só quem cuida) ----
+// Liga/desliga o serviço de notificação de confirmação: a chave
+// "notificação de confirmação ativa" da Config da planilha. Ligado, se
+// a confirmação do bloco não for registrada, quem cuida é avisado aqui
+// no Muse — sem e-mail. Quem toma não vê esta área (nem o botão), e o
+// servidor recusa a mudança fora do papel quem-cuida.
+function Administracao({
+  dados,
+  operacoes,
+  acompanharOperacao,
+}: {
+  dados: Snapshot;
+  operacoes: Dados["operacoes"];
+  acompanharOperacao: () => void;
+}) {
+  const agora = agoraSP();
+  const [erro, setErro] = useState("");
+  const [aviso, setAviso] = useState("");
+  const linha = dados.config.find(
+    (c) =>
+      c.chave.trim().toLowerCase() === "notificação de confirmação ativa",
+  );
+  const ativa = linha
+    ? ["sim", "true", "ativo", "ligado"].includes(
+        linha.valor.trim().toLowerCase(),
+      )
+    : false;
+  const salvando = operacoes.some(
+    (op) => op.tipo === "administracao-notificacao" && op.status === "pendente",
+  );
+
+  const alternar = useMutation({
+    meta: { skipAutoInvalidate: true },
+    mutationFn: (novaAtiva: boolean) =>
+      api.definirNotificacaoConfirmacao({ ativa: novaAtiva }),
+    onSuccess: (_r, novaAtiva) => {
+      setErro("");
+      setAviso(
+        novaAtiva
+          ? "Ligando a notificação na planilha…"
+          : "Desligando a notificação na planilha…",
+      );
+      acompanharOperacao();
+    },
+    onError: (e) =>
+      setErro(
+        e instanceof Error
+          ? e.message
+          : "Não consegui mudar a notificação. Tente de novo.",
+      ),
+  });
+
+  const confirmacoesHoje = dados.confirmacoes.filter((c) => {
+    const d = parseDataBR(c.data || c.dataHora);
+    return d && diasEntre(agora.data, d) === 0;
+  });
+
+  return (
+    <div className="space-y-4">
+      <section aria-label="Administração" className="rounded-[var(--radius)] bg-white p-5">
+        <h2 className="text-lg font-bold">⚙️ Administração</h2>
+        <div className="mt-4 flex items-start justify-between gap-4">
+          <div>
+            <p className="font-semibold">Notificação de confirmação</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {ativa
+                ? `Ligada: se ${CONFIG_PUBLICA.nomeQuemToma} não registrar a confirmação do bloco, você é avisado aqui no Muse — sem e-mail.`
+                : `Desligada: nenhum aviso sai se a confirmação do bloco não for registrada.`}
+            </p>
+            {!linha && (
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                A chave ainda não aparece na planilha lida; toque em
+                Atualizar para reler, ou ligue aqui para criá-la.
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ativa}
+            aria-label="Notificação de confirmação"
+            disabled={alternar.isPending || salvando}
+            onClick={() => alternar.mutate(!ativa)}
+            className={`relative h-8 w-14 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+              ativa ? "bg-[var(--accent-strong)]" : "bg-[var(--border)]"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                ativa ? "left-7" : "left-1"
+              }`}
+            />
+          </button>
+        </div>
+        <p className="mt-2 text-sm font-semibold" aria-live="polite">
+          {salvando || alternar.isPending
+            ? "Salvando na planilha…"
+            : ativa
+              ? "Serviço ligado"
+              : "Serviço desligado"}
+        </p>
+        {aviso && !salvando && (
+          <p className="mt-1 text-sm text-[var(--dim)]">{aviso}</p>
+        )}
+        {erro && (
+          <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+            {erro}
+          </p>
+        )}
+      </section>
+
+      <section className="rounded-[var(--radius)] bg-white p-5">
+        <h2 className="text-lg font-bold">Confirmações de hoje</h2>
+        {confirmacoesHoje.length > 0 ? (
+          <ul className="mt-2 space-y-1">
+            {confirmacoesHoje.map((c, i) => (
+              <li key={c.id || i}>
+                {c.bloco
+                  ? `${c.bloco} — ${c.resposta}${c.horarioResposta ? ` às ${c.horarioResposta}` : ""}${c.quemRegistrou ? ` · registrado por ${c.quemRegistrou}` : ""}`
+                  : `${c.dataHora}${c.medicamento ? ` — ${c.medicamento}` : ""}`}
+                {c.observacao ? ` (${c.observacao})` : ""}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Sem confirmação registrada hoje.
+          </p>
         )}
       </section>
     </div>
@@ -5325,7 +5669,7 @@ function Sobre({
       versao: CONFIG_PUBLICA.versao,
       codigoFonte: CONFIG_PUBLICA.codigoFonte,
       papel: CONFIG_PUBLICA.papel,
-      esquemaPlanilha: "v3.0",
+      esquemaPlanilha: "v3.1",
       dataVersao: CONFIG_PUBLICA.dataVersao,
       idealizadoPor: CONFIG_PUBLICA.nomeQuemCuida,
       exportadoEm: agora.data,
@@ -5435,8 +5779,16 @@ function Sobre({
             mês seguinte.
           </p>
           <p>
+            <strong>Confirmação e notificação:</strong> na tela Hoje, cada bloco pode ser
+            confirmado como tomado ou não tomado, com conferência antes de registrar; o
+            registro vai para a aba Confirmações da planilha, com data, bloco, horário da
+            resposta e quem registrou. Se o serviço estiver ligado na Administração de quem
+            cuida, a falta de confirmação gera aviso para quem cuida aqui no Muse — sem
+            e-mail. Desligado, nenhum aviso sai.
+          </p>
+          <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e
-            neste painel. O painel não confirma doses nem substitui a
+            neste painel. O painel registra a confirmação que a pessoa faz, mas não substitui a
             orientação médica: ele só organiza horários, estoque e receitas a partir do que está
             cadastrado. Dose ou horário errados na planilha aparecem errados aqui — a correção é
             sempre no cadastro, com o médico.

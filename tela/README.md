@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.3.6
+# Código-fonte de referência da tela — skill 1.4.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -27,11 +27,19 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     buscar dados sozinha.
   - Exames recolhidos por padrão, mostrando médico e vencimento;
     tocar expande exames pedidos, preparo, arquivos e ações.
+  - Confirmação de dose na tela Hoje (tomou/não tomou, com conferência
+    antes de registrar) gravada na aba Confirmações da planilha
+    (esquema v3.1); é esse registro que a notificação de quem cuida
+    confere — aviso no Muse de quem cuida, sem e-mail.
+  - Administração só para quem cuida (quem toma não vê o botão e o
+    servidor recusa): liga/desliga a notificação de confirmação
+    gravando sim/não na chave "notificação de confirmação ativa" da
+    Config, confirmado pela releitura.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `c657c9a6`
+## Código de conferência do fonte: `9dc39835`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

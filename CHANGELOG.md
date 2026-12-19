@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 — 19/12/2026
+
+- Confirmação de dose registrada na aba Confirmações da planilha
+  (esquema v3.1); notificação de falta de confirmação no chat de
+  quem cuida, sem e-mail.
+- Área Administração só para quem cuida, com ligar/desligar o
+  serviço. Código de conferência: 9dc39835.
+
 ## 1.3.6 — 19/12/2026
 
 - Refresh corrigido na causa: gravar o retrato não avisa mais as

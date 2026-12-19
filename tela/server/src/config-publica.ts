@@ -10,7 +10,8 @@
 // nomes de quem cuida e de quem toma (perguntados na instalação —
 // nenhum nome vem fixo no fonte):
 // - "quem-cuida": acompanha e administra (registra compra, corrige
-//   saldo).
+//   saldo, liga/desliga a notificação de confirmação na
+//   Administração — área que quem toma não vê).
 // - "quem-toma": a tela é da pessoa que toma a medicação, com o
 //   Estoque somente leitura (sem registrar compra nem corrigir saldo,
 //   na tela e no servidor).
@@ -27,9 +28,9 @@
 // versão. O cálculo está documentado no manifesto da exportação.
 export const CONFIG_PUBLICA = {
   papel: "quem-cuida" as "quem-cuida" | "quem-toma",
-  versao: "1.3.6",
+  versao: "1.4.0",
   dataVersao: "19/12/2026",
-  codigoFonte: "c657c9a6",
+  codigoFonte: "9dc39835",
   titulo: "Medicações",
   // Nome da planilha Google compartilhada (fonte da verdade), como ela
   // se chama no Drive — separado do título da tela, que é genérico.
