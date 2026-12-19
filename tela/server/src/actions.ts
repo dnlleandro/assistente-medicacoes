@@ -12,15 +12,17 @@
 //
 // Tela aberta não se atualiza sozinha (regra de quem cuida): nenhuma
 // ação daqui avisa as telas abertas para buscarem dados (nada de
-// ctx.invalidateQueries). A rotina de segundo plano (retrato a cada
-// 4 horas, baixa da noite) guarda o retrato novo sem tocar na tela;
-// dado novo só entra no toque em Atualizar ou depois de um registro
-// feito na própria tela, que acompanha o andamento por consulta
-// local. Era esse aviso que fazia a tela "dar refresh" volta e meia.
+// ctx.invalidateQueries — nem direto, nem pelo finishBackgroundRefresh
+// do SDK, que avisa as telas abertas ao salvar o retrato: foi esse o
+// caminho que restou na 1.3.2 e fez o refresh voltar; por isso o
+// retrato é gravado aqui, sem esse helper). A rotina de segundo plano
+// (retrato a cada 4 horas, baixa da noite) guarda o retrato novo sem
+// tocar na tela; dado novo só entra no toque em Atualizar ou depois de
+// um registro feito na própria tela, que acompanha o andamento por
+// consulta local.
 
 import {
 defineAction,
-finishBackgroundRefresh,
 refreshStatus,
 refreshStatusSchema,
 startBackgroundRefresh,
@@ -28,7 +30,7 @@ z,
 type ActionsModule,
 type Ctx,
 } from "@hatch/space-sdk";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { CONFIG } from "./config";
 
@@ -392,6 +394,64 @@ async function iniciarAtualizacao(ctx: Ctx, forcar: boolean) {
     label: "os dados da planilha",
     timeoutMs: 5 * 60 * 1000,
   });
+}
+
+// Grava o retrato recém-lido e fecha o estado da atualização SEM avisar
+// as telas abertas. Não usar finishBackgroundRefresh do SDK aqui: ele
+// chama ctx.invalidateQueries() ao salvar, e toda tela aberta busca os
+// dados de novo sozinha — era o refresh que voltava volta e meia (a
+// rotina das 4 horas, a baixa da noite e cada releitura de registro
+// passavam por aqui). O estado (hatch_refresh_status) é o mesmo que o
+// SDK mantém para startBackgroundRefresh/refreshStatus: sucesso grava
+// as_of e limpa running_until/erro; leitura vazia grava o erro sem
+// apagar o retrato guardado. Quem está com a tela aberta só vê o
+// retrato novo no Atualizar ou no acompanhamento de um registro dela.
+async function gravarRetrato(
+  ctx: Ctx,
+  dados: Snapshot,
+  desatualizado: boolean,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const gravarEstado = async (estado: {
+    asOf: string | null;
+    erro: string | null;
+  }) => {
+    try {
+      await db.run(sql`CREATE TABLE IF NOT EXISTS hatch_refresh_status (
+        key TEXT PRIMARY KEY NOT NULL, as_of TEXT, attempted_at TEXT,
+        running_until TEXT, error TEXT, task_id TEXT)`);
+      await db.run(sql`INSERT INTO hatch_refresh_status
+          (key, as_of, attempted_at, running_until, error, task_id)
+        VALUES (${REFRESH_KEY}, ${estado.asOf}, ${new Date().toISOString()},
+          NULL, ${estado.erro}, NULL)
+        ON CONFLICT(key) DO UPDATE SET
+          as_of = COALESCE(excluded.as_of, hatch_refresh_status.as_of),
+          attempted_at = excluded.attempted_at,
+          running_until = NULL,
+          error = excluded.error,
+          task_id = NULL`);
+    } catch {
+      // Sem o estado gravado, a tela só mostra o retrato anterior e o
+      // botão Atualizar; nunca derruba o salvamento do retrato.
+    }
+  };
+  if (dados.medicacoes.length === 0) {
+    await gravarEstado({
+      asOf: null,
+      erro: "A leitura da planilha veio sem medicamentos; o retrato anterior foi mantido.",
+    });
+    return;
+  }
+  if (!desatualizado) {
+    await db
+      .insert(schema.snapshot)
+      .values({ id: 1, payload: JSON.stringify(dados), fetchedAt: new Date() })
+      .onConflictDoUpdate({
+        target: schema.snapshot.id,
+        set: { payload: JSON.stringify(dados), fetchedAt: new Date() },
+      });
+  }
+  await gravarEstado({ asOf: new Date().toISOString(), erro: null });
 }
 
 function slugTexto(valor: string): string {
@@ -1230,21 +1290,10 @@ export const Actions = {
       }
       const desatualizado = contagemAntiga || falha !== null;
 
-      await finishBackgroundRefresh(ctx, REFRESH_KEY, {
-        data: dados,
-        label: "os dados da planilha",
-        isEmpty: (d) => d.medicacoes.length === 0,
-        save: async (d) => {
-          if (desatualizado) return;
-          await db
-            .insert(schema.snapshot)
-            .values({ id: 1, payload: JSON.stringify(d), fetchedAt: new Date() })
-            .onConflictDoUpdate({
-              target: schema.snapshot.id,
-              set: { payload: JSON.stringify(d), fetchedAt: new Date() },
-            });
-        },
-      });
+      // Grava sem avisar as telas abertas (ver gravarRetrato): o
+      // finishBackgroundRefresh do SDK invalidava toda tela aberta a
+      // cada retrato salvo, e a tela buscava dados sozinha.
+      await gravarRetrato(ctx, dados, desatualizado);
 
       const marcarConcluida = async (id: number) => {
         await db

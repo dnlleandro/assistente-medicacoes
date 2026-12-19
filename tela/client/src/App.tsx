@@ -494,12 +494,17 @@ export function App() {
   const consulta = useQuery({
     queryKey: ["dados"],
     queryFn: () => api.obterDados({}),
-    // A tela aberta nunca busca dados sozinha: sem consulta periódica,
-    // sem buscar ao voltar o foco ou a conexão. Só acompanha de perto
-    // enquanto uma atualização pedida nesta tela (botão Atualizar ou
-    // registro de compra/receita/exame) está em andamento — a rotina
-    // de segundo plano (retrato a cada 4 horas, baixa da noite) não
-    // pode fazer a tela trocar debaixo de quem está usando.
+    // A tela aberta nunca busca dados sozinha: nada de foco, reconexão,
+    // remontagem, invalidação do servidor ou consulta periódica. Os
+    // dados nunca ficam "velhos" para o React Query (staleTime/gcTime
+    // infinitos) e remontar não busca de novo. A única busca depois da
+    // abertura é o acompanhamento de uma atualização pedida nesta tela
+    // (botão Atualizar ou registro de compra/receita/exame), armado
+    // por aguardando — a rotina de segundo plano (retrato a cada 4
+    // horas, baixa da noite) guarda o retrato novo sem tocar na tela.
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchInterval: () => (aguardando ? 8000 : false),
@@ -511,21 +516,24 @@ export function App() {
     const pendente = d.operacoes.some((op) => op.status === "pendente");
     if (exibido === null) {
       setExibido(d);
-      // Ao abrir, só acompanha até terminar se houver um registro
-      // pendente desta tela ou ainda nenhum dado para mostrar. Uma
-      // leitura de segundo plano em andamento (rotina das 4 horas)
-      // NÃO arma o acompanhamento: era isso que fazia a tela trocar
-      // sozinha, volta e meia, logo depois de abrir. O retrato novo
-      // fica guardado e entra no próximo toque em Atualizar.
-      if (pendente || !d.dados) {
+      // Ao abrir, só acompanha se ainda não houver dado nenhum para
+      // mostrar (primeira leitura). Registro pendente ou leitura de
+      // segundo plano em andamento (rotina das 4 horas) NÃO armam o
+      // acompanhamento: era isso que fazia a tela trocar sozinha,
+      // volta e meia, logo depois de abrir. O retrato novo fica
+      // guardado e entra no próximo toque em Atualizar.
+      if (!d.dados) {
         aguardandoBase.current = assinatura(d);
         aguardandoDesde.current = Date.now();
         setAguardando(true);
       }
       return;
     }
-    // Operação pendente só nasce de um registro nesta tela.
-    if (!aguardando && !pendente) return;
+    // Depois da abertura, o que está na tela só troca durante o
+    // acompanhamento de um Atualizar/registro feito nesta tela.
+    // Operação pendente vinda de fora (outro aparelho, rotina) não
+    // troca a tela sozinha.
+    if (!aguardando) return;
     // Só troca o que está na tela quando algo visível mudou (retrato novo,
     // operação concluída/erro, exame cadastrado): as consultas de
     // acompanhamento a cada 8s não redesenham a página à toa enquanto o
@@ -540,10 +548,6 @@ export function App() {
     if (!d.status.running && !pendente && dadosNovosChegaram) {
       aguardandoBase.current = null;
       setAguardando(false);
-    } else if (!aguardando) {
-      aguardandoBase.current = assinatura(exibido);
-      aguardandoDesde.current = Date.now();
-      setAguardando(true);
     }
   }, [consulta.data, exibido, aguardando]);
 
@@ -584,6 +588,9 @@ export function App() {
   };
 
   const atualizar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (forcar: boolean) => api.atualizarDados({ forcar }),
     onMutate: () => {
       armarAcompanhamento();
@@ -598,6 +605,12 @@ export function App() {
   const atualizacaoAssistente = useQuery({
     queryKey: ["atualizacao-assistente"],
     queryFn: () => api.estadoAtualizacaoAssistente({}),
+    // Sem busca sozinha (foco, reconexão, remontagem, invalidação):
+    // só o acompanhamento de uma verificação/atualização em andamento
+    // pedida nesta tela consulta de novo, pelo refetchInterval abaixo.
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     // Consulta enquanto houver andamento, mesmo sem progresso: é essa
@@ -1478,6 +1491,9 @@ function InfusaoCard({
   };
 
   const atualizarProxima = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: { proximaData: string; proximaHora: string }) =>
       api.atualizarProximaInfusao(args),
     onSuccess: (_r, args) => {
@@ -1492,6 +1508,9 @@ function InfusaoCard({
   });
 
   const consultarAgenda = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: () => api.consultarAgendaInfusao({}),
     onSuccess: () => {
       acompanharOperacao();
@@ -1505,6 +1524,9 @@ function InfusaoCard({
   });
 
   const salvarCadastro = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: {
       medicamento: string;
       dose: string;
@@ -1872,6 +1894,9 @@ function Estoque({
       : null;
 
   const compra = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: { medicamento: string; caixas: number; cpPorCaixa: number }) =>
       api.registrarCompra(args),
     onSuccess: (r, args) => {
@@ -1917,6 +1942,9 @@ function Estoque({
       : null;
 
   const correcao = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: { medicamento: string; novoSaldoCp: number }) =>
       api.corrigirSaldo(args),
     onSuccess: (_r, args) => {
@@ -2453,6 +2481,9 @@ function Receitas({
     });
 
   const encerrar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: { medicamento: string; dataEmissao: string; medico: string }) =>
       api.encerrarReceita(args),
     onSuccess: (_r, args) => {
@@ -2466,6 +2497,9 @@ function Receitas({
   });
 
   const confirmar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: {
       medicamento: string;
       dataEmissao: string;
@@ -3152,6 +3186,9 @@ function CadastroSus({
   }
 
   const salvar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: {
       medicamento: string;
       sus: boolean;
@@ -3472,6 +3509,9 @@ function Exames({
   const cancelados = exames.filter((e) => e.status === "cancelado");
 
   const cadastrar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: {
       medico: string;
       dataSolicitacao: string;
@@ -3930,6 +3970,9 @@ function ExameItem({
   const queryClient = useQueryClient();
   const agora = agoraSP();
   const hojeISO = paraISO(agora.data);
+  // Recolhido por padrão: só médico e vencimento; tocar expande o
+  // resto (exames pedidos, preparo, arquivos e ações).
+  const [expandido, setExpandido] = useState(false);
   const [painel, setPainel] = useState<"realizar" | "editar" | null>(null);
   const [confirmando, setConfirmando] = useState<"cancelar" | "excluir" | null>(
     null,
@@ -3975,6 +4018,9 @@ function ExameItem({
     queryClient.invalidateQueries({ queryKey: ["dados"] });
 
   const realizar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: async () => {
       if (arquivoResultado) {
         return api.anexarArquivoExame({
@@ -4004,6 +4050,9 @@ function ExameItem({
   });
 
   const anexar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: {
       campo: "requisicao" | "resultado";
       arquivo: ArquivoReceita;
@@ -4026,6 +4075,9 @@ function ExameItem({
   });
 
   const salvarEdicao = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (args: {
       medico: string;
       dataSolicitacao: string;
@@ -4044,6 +4096,9 @@ function ExameItem({
   });
 
   const alterarStatus = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: (status: "pendente" | "cancelado") =>
       api.alterarStatusExame({ id: exame.id, status }),
     onSuccess: (_r, status) =>
@@ -4057,6 +4112,9 @@ function ExameItem({
   });
 
   const excluir = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: () => api.excluirExame({ id: exame.id }),
     onSuccess: () =>
       aoConcluir("Excluindo o cadastro da planilha. A lista atualiza aqui em instantes."),
@@ -4222,10 +4280,40 @@ function ExameItem({
 
   return (
     <li className={`py-3 ${exame.status === "cancelado" ? "opacity-50" : ""}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="font-semibold">{exame.medico}</p>
-        {badge}
-      </div>
+      <button
+        type="button"
+        aria-expanded={expandido}
+        aria-label={`${expandido ? "Recolher" : "Expandir"} exames de ${exame.medico}`}
+        onClick={() => setExpandido((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 text-left"
+      >
+        <span className="min-w-0">
+          <span className="block font-semibold">{exame.medico}</span>
+          <span className="block text-sm text-[var(--dim)]">
+            {exame.status === "realizado"
+              ? exame.dataRealizacao
+                ? `realizado em ${formatarDataISO(exame.dataRealizacao)}`
+                : "realizado"
+              : vence
+                ? `${dias !== null && dias < 0 ? "venceu" : "vence"} em ${vence.toLocaleDateString("pt-BR")}`
+                : "sem vencimento"}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          {badge}
+          <span aria-hidden="true" className="text-xl text-[var(--dim)]">
+            {expandido ? "▾" : "▸"}
+          </span>
+        </span>
+      </button>
+      {mensagem && (
+        <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{mensagem}</p>
+      )}
+      {erroItem && (
+        <p className="mt-2 text-sm font-medium text-[#a33b3b]">{erroItem}</p>
+      )}
+      {expandido && (
+        <>
       <ul className="mt-1 list-disc space-y-0.5 pl-5">
         {lista.map((nome, i) => (
           <li key={`${nome}-${i}`}>{nome}</li>
@@ -4260,13 +4348,6 @@ function ExameItem({
         {(exame.status === "realizado" || exame.resultadoLink) &&
           botoesArquivo("Resultado", exame.resultadoLink, "resultado")}
       </div>
-
-      {mensagem && (
-        <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{mensagem}</p>
-      )}
-      {erroItem && (
-        <p className="mt-2 text-sm font-medium text-[#a33b3b]">{erroItem}</p>
-      )}
 
       <div className="mt-2 flex flex-wrap gap-2">
         {exame.status === "pendente" && (
@@ -4621,6 +4702,8 @@ function ExameItem({
             </button>
           )}
         </form>
+      )}
+        </>
       )}
     </li>
   );
@@ -5027,6 +5110,12 @@ function AtualizacaoAssistente() {
   const consulta = useQuery({
     queryKey: ["atualizacao-assistente"],
     queryFn: () => api.estadoAtualizacaoAssistente({}),
+    // Sem busca sozinha (foco, reconexão, remontagem, invalidação):
+    // só o acompanhamento de uma verificação/atualização em andamento
+    // pedida nesta tela consulta de novo, pelo refetchInterval abaixo.
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     // Consulta enquanto houver andamento, mesmo sem progresso: é essa
@@ -5044,16 +5133,25 @@ function AtualizacaoAssistente() {
     queryClient.setQueryData(["atualizacao-assistente"], novo);
   };
   const verificar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: () => api.verificarAtualizacaoAssistente({}),
     onSuccess: aoTerminar,
     onError: (e) => setErroLocal(e instanceof Error ? e.message : "Não deu certo."),
   });
   const aplicar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: () => api.aplicarAtualizacaoAssistente({}),
     onSuccess: aoTerminar,
     onError: (e) => setErroLocal(e instanceof Error ? e.message : "Não deu certo."),
   });
   const visto = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
     mutationFn: () => api.marcarResultadoAtualizacaoVisto({}),
     onSuccess: aoTerminar,
     onError: (e) => setErroLocal(e instanceof Error ? e.message : "Não deu certo."),

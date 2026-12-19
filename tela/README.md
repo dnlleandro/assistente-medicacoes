@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.3.5
+# Código-fonte de referência da tela — skill 1.3.6
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -20,12 +20,18 @@ instalações. Não reescrever a tela a partir de especificação em texto.
   - Tela aberta não se atualiza sozinha: dado novo só entra no toque
     em Atualizar ou depois de um registro feito na própria tela,
     mantendo aba e rolagem; a rotina de segundo plano guarda o
-    retrato novo sem tocar na tela aberta.
+    retrato novo sem tocar na tela aberta. Nem foco, reconexão,
+    remontagem, invalidação do servidor (inclusive a do
+    finishBackgroundRefresh do SDK, que não é usado ao gravar o
+    retrato) ou acompanhamento de registro de fora fazem a tela
+    buscar dados sozinha.
+  - Exames recolhidos por padrão, mostrando médico e vencimento;
+    tocar expande exames pedidos, preparo, arquivos e ações.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `ba29e696`
+## Código de conferência do fonte: `c657c9a6`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

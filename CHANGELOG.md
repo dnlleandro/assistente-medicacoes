@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.6 — 19/12/2026
+
+- Refresh corrigido na causa: gravar o retrato não avisa mais as
+  telas abertas; tela só troca no Atualizar ou em registro nela.
+- Exames recolhidos por padrão com médico e vencimento.
+  Código de conferência: c657c9a6.
+
 ## 1.3.5 — 19/12/2026
 
 - ⓘ de Medicamentos SUS recolhido junto da seção, sem linha vazia.
