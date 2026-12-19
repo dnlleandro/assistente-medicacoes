@@ -64,3 +64,37 @@ aconteceu no teste manual de 19/12/2026. Reproduzir fielmente:
 - Avisos recolhidos com contagem, nunca escondidos.
 - Tipografia sem serifa em tudo; rosa forte só para destaques e números
   principais; texto principal marrom escuro, secundário marrom acinzentado.
+
+## Papéis na tela: pessoa cuidada x cuidador
+
+A tela é a mesma nos dois lados, mas as ações dependem de quem instala,
+definido na instalação e nunca inferido:
+
+- **Pessoa cuidada** (a dona das medicações): Estoque é somente leitura.
+  Sem botão de registrar compra, sem corrigir saldo e sem texto sobre
+  pendência de conferência. Ela cadastra receitas e exames, confirma as
+  doses, pausa lembretes, vê o versículo e compartilha a Lista.
+- **Cuidador/espelho**: Estoque com registrar compra por caixas vezes
+  comprimidos por caixa e corrigir saldo por nova contagem, como ajuste
+  no histórico.
+- Cadastro de medicamento, dose e horário não aparece para nenhum dos
+  dois na tela: é do dono da planilha, na aba protegida.
+
+## Lista: compartilhar é imagem, nunca texto
+
+Salvar, WhatsApp e E-mail da aba Lista usam a mesma imagem gerada da
+lista, pela folha de compartilhamento do aparelho. Nunca enviar a lista
+como texto, nem como mensagem de WhatsApp digitada. Se o aparelho não
+compartilhar o arquivo direto, baixar a imagem e orientar a anexar.
+
+## Medidas e cores exatas das abas e botões
+
+- As cinco abas ficam em uma única linha, sem quebrar para a segunda
+  linha em nenhuma largura de celular: cinco pílulas compactas de mesma
+  largura, emoji pequeno e rótulo curto, cabendo lado a lado.
+- Aba ativa e botão Atualizar em rosa claro (#f6c3d4), texto marrom
+  escuro; abas inativas brancas. Nunca vermelho nem rosa forte
+  preenchendo botão ou aba: rosa forte (#c2185b) só em número principal
+  e data de destaque.
+- Selos como "a conferir" e "comprar" em rosa claro com texto escuro,
+  nunca fundo vermelho com texto branco.

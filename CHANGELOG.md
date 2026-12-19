@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1 — 19/12/2026
+
+- Estoque da pessoa cuidada é somente leitura: sem registrar compra e
+  sem corrigir saldo; ela cadastra receitas e exames.
+- Lista compartilhada por WhatsApp e e-mail é a mesma imagem do Salvar,
+  nunca texto.
+- Abas em uma única linha, rosa claro na ativa e no Atualizar; rosa
+  forte só em destaque, nunca preenchendo botão.
+
 ## 1.0.0 — 19/12/2026
 
 - Primeira versão instalável: instalador em 11 etapas, modo do zero e

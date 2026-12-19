@@ -52,3 +52,5 @@
 - If nothing here fits, look on the web for a maintained API or MCP server and set it up with [Custom Connectors and MCPs](/opt/muse/skills/custom-connector-setup/SKILL.md), or build a custom connector.
 
 Atualizações do método seguem `references/atualizacoes.md`: dados sincronizam pela planilha; regra, tela e rotina só mudam por versão publicada e aprovada pela pessoa no aparelho dela.
+
+Estoque é somente leitura para a pessoa cuidada: registrar compra e corrigir saldo são ações do cuidador. Ela cadastra receitas e exames. Compartilhar a Lista é sempre a imagem gerada, nunca texto.
