@@ -54,3 +54,24 @@ ponte até o repositório.
   aplicação silenciosa no aparelho dela.
 - Se a atualização falhar no meio, voltar à versão guardada e relatar;
   lembretes e baixa diária não podem ficar duplicados nem ausentes.
+
+## Botão "Verificar atualização do assistente": ação real, nunca enfeite
+
+O botão no Sobre/Manutenção precisa funcionar de verdade ao ser tocado,
+sem a pessoa precisar colar mensagem nenhuma:
+
+1. Ao tocar, o assistente busca no repositório da skill a versão
+   publicada (`skill.yaml`) e o `CHANGELOG.md`, e compara com a versão
+   instalada registrada na tela e na Config.
+2. Se estiver igual, responde na própria tela: "Você já está na versão
+   mais recente (X.Y.Z)".
+3. Se houver versão nova, mostra na tela o resumo do changelog em
+   linguagem simples e dois botões: "Atualizar agora" e "Agora não".
+4. "Atualizar agora" baixa a versão nova, aplica regra, tela e rotinas
+   preservando dados e escolhas, valida a planilha, atualiza a versão
+   registrada e relata o que mudou. A versão anterior fica guardada
+   para voltar atrás.
+5. Se a busca falhar, dizer o que falhou e oferecer tentar de novo;
+   nunca fingir que verificou.
+6. Colar a mensagem de atualização na conversa é só o caminho reserva,
+   para quando o botão não existir ou falhar.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2 — 19/12/2026
+
+- Botão "Verificar atualização do assistente" funciona de verdade:
+  compara com a versão publicada, mostra o que mudou e atualiza com a
+  confirmação da pessoa, sem precisar colar mensagem.
+
 ## 1.0.1 — 19/12/2026
 
 - Estoque da pessoa cuidada é somente leitura: sem registrar compra e
