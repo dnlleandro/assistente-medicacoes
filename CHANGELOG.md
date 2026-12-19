@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.3 — 19/12/2026
+
+- Exames: selos "Digital · arquivo no Drive" e "Impressa · levar o
+  papel", botões só "Visualizar" e "Baixar"; título grande fora da
+  base da página. Código de conferência: 1a89b3f8.
+
 ## 1.3.2 — 19/12/2026
 
 - Tela aberta nunca se atualiza sozinha: dado novo só no Atualizar

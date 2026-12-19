@@ -796,11 +796,10 @@ export function App() {
         )}
 
         <footer className="pt-8 pb-safe text-center">
-          <p className="text-2xl font-bold">{CONFIG_PUBLICA.titulo}</p>
           <button
             type="button"
             onClick={() => setSobreAberto(true)}
-            className="mt-3 rounded-full bg-white px-5 py-2.5 font-semibold"
+            className="rounded-full bg-white px-5 py-2.5 font-semibold"
           >
             ℹ️ Sobre este assistente
           </button>
@@ -3341,11 +3340,11 @@ function vencimentoExame(exame: Exame): Date | null {
 function SeloTipoExame({ exame }: { exame: Exame }) {
   return exame.tipo === "impressa" ? (
     <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
-      🖨️ impressa · levar o papel
+      🖨️ Impressa · levar o papel
     </span>
   ) : (
     <span className="rounded-full bg-[#dbeafe] px-2 py-0.5 text-xs font-bold text-[#1e40af]">
-      📱 digital{exame.requisicaoLink ? " · arquivo no Drive" : " · sem arquivo"}
+      📱 Digital{exame.requisicaoLink ? " · arquivo no Drive" : " · sem arquivo"}
     </span>
   );
 }
@@ -4095,7 +4094,7 @@ function ExameItem({
           aria-label={`Visualizar ${rotulo} dos exames de ${exame.medico}`}
           className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]"
         >
-          👁️ {rotulo}
+          👁️ Visualizar
         </a>
         <a
           href={linkDownloadDrive(link)}
@@ -4104,7 +4103,7 @@ function ExameItem({
           aria-label={`Baixar ${rotulo} dos exames de ${exame.medico}`}
           className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
         >
-          ⬇️ Baixar {rotulo.toLowerCase()}
+          ⬇️ Baixar
         </a>
       </>
     ) : (
