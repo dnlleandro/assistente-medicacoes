@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { createRoot } from "react-dom/client";
@@ -324,6 +324,50 @@ function BotaoVersiculo() {
               className="mt-5 rounded-full bg-[var(--accent)] px-6 py-2.5 font-bold text-[var(--on-accent)]"
             >
               Fechar
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+
+// Texto explicativo atrás de ⓘ: tocar abre um popup com a explicação.
+// Avisos e alertas nunca ficam escondidos aqui — só textos informativos
+// de seção (como funciona, onde fica o arquivo etc.).
+function BotaoInfo({ titulo, children }: { titulo: string; children: ReactNode }) {
+  const [aberto, setAberto] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setAberto(true)}
+        aria-label={`Informações: ${titulo}`}
+        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--bg)] text-base font-bold text-[var(--accent-strong)] ring-1 ring-[var(--border)]"
+      >
+        <span aria-hidden="true">ⓘ</span>
+      </button>
+      {aberto && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={titulo}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
+          onClick={() => setAberto(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-[var(--radius)] bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-lg font-bold">{titulo}</p>
+            <div className="mt-2 space-y-2 text-base leading-relaxed">{children}</div>
+            <button
+              type="button"
+              onClick={() => setAberto(false)}
+              className="mt-5 w-full rounded-full bg-[var(--accent)] px-6 py-2.5 font-bold text-[var(--on-accent)]"
+            >
+              Entendi
             </button>
           </div>
         </div>
@@ -1638,11 +1682,15 @@ function InfusaoCard({
               : ""}
           </p>
           <form onSubmit={enviarProxima} className="space-y-3">
-            <h3 className="font-bold">📅 Próxima infusão (agenda)</h3>
-            <p className="text-sm text-[var(--dim)]">
-              A próxima data sempre é lançada na agenda. Depois de cada
-              infusão, consulte a agenda daqui ou informe a nova data abaixo.
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold">📅 Próxima infusão (agenda)</h3>
+              <BotaoInfo titulo="Próxima infusão">
+                <p>
+                  A próxima data sempre é lançada na agenda. Depois de cada infusão,
+                  consulte a agenda daqui ou informe a nova data abaixo.
+                </p>
+              </BotaoInfo>
+            </div>
             <button
               type="button"
               disabled={consultarAgenda.isPending}
@@ -2082,12 +2130,17 @@ function Estoque({
         </>
       )}
       <section aria-label="Estoque por medicamento" className="rounded-[var(--radius)] bg-white p-5">
-        <h2 className="text-lg font-bold">O que acaba primeiro</h2>
-        {somenteLeitura && (
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            Somente leitura: registrar compra e corrigir saldo ficam com quem cuida.
-          </p>
-        )}
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-bold">O que acaba primeiro</h2>
+          {somenteLeitura && (
+            <BotaoInfo titulo="Estoque somente leitura">
+              <p>
+                Somente leitura: registrar compra e corrigir saldo ficam com quem
+                cuida.
+              </p>
+            </BotaoInfo>
+          )}
+        </div>
         <ul className="mt-2 divide-y divide-[var(--border)]">
           {itens.map((item) => (
             <li key={item.medicamento} className="flex items-center justify-between gap-3 py-3">
@@ -2713,11 +2766,19 @@ function Receitas({
             </div>
             )}
             {modo === "manual" && (
-              <p className="text-sm text-[var(--dim)]">
-                Sem foto: escolha o medicamento da lista, informe a data de emissão e o
-                médico. Pode lançar outra receita do mesmo medicamento, de outro médico —
-                cada uma fica registrada separada.
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-semibold">Lançamento manual (sem foto)</p>
+                <BotaoInfo titulo="Lançamento manual">
+                  <p>
+                    Sem foto: escolha o medicamento da lista, informe a data de emissão
+                    e o médico.
+                  </p>
+                  <p>
+                    Pode lançar outra receita do mesmo medicamento, de outro médico —
+                    cada uma fica registrada separada.
+                  </p>
+                </BotaoInfo>
+              </div>
             )}
             {arquivo?.previewUrl && (
               <img
@@ -2873,15 +2934,20 @@ function Receitas({
       <CadastroSus dados={dados} acompanharOperacao={acompanharOperacao} />
 
       <section aria-label="Receitas de controlados" className="rounded-[var(--radius)] bg-white p-5">
-        <h2 className="text-lg font-bold">Receitas de controlados</h2>
-        <p className="mt-1 text-sm text-[var(--dim)]">
-          🖨️ <strong>Impressa:</strong> receita que o médico prescreve no consultório —
-          levar o papel na hora da compra. 📱 <strong>Digital:</strong> o médico envia
-          pelo sistema Memed ou CRM; o arquivo fica salvo na pasta Receitas de{" "}
-          {CONFIG_PUBLICA.nomeQuemToma}, dentro da pasta do projeto no Drive — dá para
-          visualizar ou baixar
-          aqui.
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-bold">Receitas de controlados</h2>
+          <BotaoInfo titulo="Receitas de controlados">
+            <p>
+              🖨️ <strong>Impressa:</strong> receita que o médico prescreve no
+              consultório — levar o papel na hora da compra.
+            </p>
+            <p>
+              📱 <strong>Digital:</strong> o médico envia pelo sistema Memed ou CRM; o
+              arquivo fica salvo na pasta Receitas de {CONFIG_PUBLICA.nomeQuemToma},
+              dentro da pasta do projeto no Drive — dá para visualizar ou baixar aqui.
+            </p>
+          </BotaoInfo>
+        </div>
         {sucesso && <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucesso}</p>}
         {erro && <p className="mt-2 text-sm font-medium text-[#a33b3b]">{erro}</p>}
         <ul className="mt-2 divide-y divide-[var(--border)]">
@@ -3147,6 +3213,19 @@ function CadastroSus({
           {expandido ? "▾" : "▸"}
         </span>
       </button>
+      <div className="mt-1 flex justify-end">
+        <BotaoInfo titulo="Medicamentos SUS">
+          <p>
+            Para Medicamento SUS (retirar no SUS), informe de quantos meses é o
+            processo (padrão 6) e se a receita é mensal — uma receita nova todo mês —
+            ou semestral — uma receita vale o processo inteiro.
+          </p>
+          <p>
+            Na receita semestral, o aviso de renovação aparece no mês em que o
+            processo vence, para levar a nova receita no mês seguinte.
+          </p>
+        </BotaoInfo>
+      </div>
       {/* O resumo do processo dos Medicamentos SUS fica recolhido junto
           com o restante das informações, só aparece ao expandir. */}
       {expandido && doSus.length > 0 && (
@@ -3169,14 +3248,6 @@ function CadastroSus({
       )}
       {expandido && (
         <form onSubmit={enviar} className="mt-3 space-y-3">
-          <p className="text-sm text-[var(--dim)]">
-            Para Medicamento SUS (retirar no SUS), informe de quantos meses é o
-            processo (padrão 6) e se a receita é mensal — uma por mês, como a
-            mensal — uma receita nova todo mês — ou semestral — uma receita
-            vale o processo inteiro. Na receita semestral, o aviso de renovação
-            aparece no mês em que o processo vence, para levar a nova
-            receita no mês seguinte.
-          </p>
           <div>
             <label htmlFor="sus-medicamento" className="text-sm font-semibold">
               Medicamento
@@ -3540,18 +3611,21 @@ function Exames({
     });
   }
 
-  const secao = (titulo: string, itens: Exame[]) =>
+  const secao = (titulo: string, itens: Exame[], info?: ReactNode) =>
     itens.length > 0 ? (
       <section
         aria-label={titulo}
         className="rounded-[var(--radius)] bg-white p-5"
       >
-        <h2 className="text-lg font-bold">
-          {titulo}{" "}
-          <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
-            {itens.length}
-          </span>
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-bold">
+            {titulo}{" "}
+            <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+              {itens.length}
+            </span>
+          </h2>
+          {info}
+        </div>
         <ul className="mt-1 divide-y divide-[var(--border)]">
           {itens.map((exame) => (
             <ExameItem
@@ -3567,24 +3641,34 @@ function Exames({
   return (
     <div className="space-y-4">
       <section className="rounded-[var(--radius)] bg-white p-5">
-        <button
-          type="button"
-          aria-expanded={expandido}
-          onClick={() => setExpandido((v) => !v)}
-          className="flex w-full items-center justify-between gap-3 rounded-full bg-[var(--accent)] px-5 py-3 text-left font-bold text-[var(--on-accent)]"
-        >
-          <span className="text-lg">➕ Cadastrar exame</span>
-          <span aria-hidden="true" className="text-xl">
-            {expandido ? "▾" : "▸"}
-          </span>
-        </button>
-        <p className="mt-1 text-sm text-[var(--dim)]">
-          Sem agendamento: é só chegar e ir ao laboratório. A requisição vale{" "}
-          <strong>30 dias</strong> da solicitação (dá para ajustar). 🖨️{" "}
-          <strong>Impressa:</strong> o médico entrega no consultório, levar o papel. 📱{" "}
-          <strong>Digital:</strong> o médico envia pelo Memed ou CRM; o arquivo fica na
-          pasta Exames de {CONFIG_PUBLICA.nomeQuemToma}, dentro da pasta do projeto no Drive.
-        </p>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-expanded={expandido}
+            onClick={() => setExpandido((v) => !v)}
+            className="flex flex-1 items-center justify-between gap-3 rounded-full bg-[var(--accent)] px-5 py-3 text-left font-bold text-[var(--on-accent)]"
+          >
+            <span className="text-lg">➕ Cadastrar exame</span>
+            <span aria-hidden="true" className="text-xl">
+              {expandido ? "▾" : "▸"}
+            </span>
+          </button>
+          <BotaoInfo titulo="Como funcionam os exames">
+            <p>
+              Sem agendamento: é só chegar e ir ao laboratório. A requisição vale{" "}
+              <strong>30 dias</strong> da solicitação (dá para ajustar).
+            </p>
+            <p>
+              🖨️ <strong>Impressa:</strong> o médico entrega no consultório, levar o
+              papel.
+            </p>
+            <p>
+              📱 <strong>Digital:</strong> o médico envia pelo Memed ou CRM; o arquivo
+              fica na pasta Exames de {CONFIG_PUBLICA.nomeQuemToma}, dentro da pasta
+              do projeto no Drive.
+            </p>
+          </BotaoInfo>
+        </div>
         {expandido && (
           <form onSubmit={confirmarCadastro} className="mt-3 space-y-3">
             <div>
@@ -3812,7 +3896,20 @@ function Exames({
         </section>
       )}
 
-      {secao("🧪 Exames pendentes", pendentes)}
+      {secao(
+        "🧪 Exames pendentes",
+        pendentes,
+        <BotaoInfo titulo="Exames pendentes">
+          <p>
+            Sem agendamento: é só chegar e ir ao laboratório, levando a requisição
+            impressa ou o arquivo da digital, antes de ela vencer.
+          </p>
+          <p>
+            Depois de fazer, toque em “Realizei” no exame: o resultado em PDF do site
+            do laboratório pode ser guardado junto, quando sair.
+          </p>
+        </BotaoInfo>,
+      )}
       {secao("✅ Exames realizados", realizados)}
       {secao("Requisições canceladas", cancelados)}
     </div>
@@ -4883,10 +4980,14 @@ function Lista({ dados, infusao }: { dados: Snapshot; infusao: Infusao }) {
           ✉️ E-mail
         </button>
       </div>
-      <p className="mt-2 text-sm text-[var(--dim)]">
-        Salvar, WhatsApp e E-mail enviam a mesma imagem: a lista acima,
-        exatamente como aparece na tela.
-      </p>
+      <div className="mt-2 flex justify-end">
+        <BotaoInfo titulo="Enviar a lista">
+          <p>
+            Salvar, WhatsApp e E-mail enviam a mesma imagem: a lista acima, exatamente
+            como aparece na tela.
+          </p>
+        </BotaoInfo>
+      </div>
       {aviso && (
         <p className="mt-1 text-sm font-medium text-[#2e7d4f]" aria-live="polite">
           {aviso}

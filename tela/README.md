@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.3.3
+# Código-fonte de referência da tela — skill 1.3.4
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -15,6 +15,8 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     e de quem toma são perguntados na instalação.
   - quem cuida: registra compra e corrige saldo no Estoque.
   - quem toma: Estoque somente leitura (tela e servidor).
+  - Textos explicativos de seção ficam atrás de ⓘ, com popup ao tocar;
+    avisos e alertas nunca ficam escondidos atrás de ⓘ.
   - Tela aberta não se atualiza sozinha: dado novo só entra no toque
     em Atualizar ou depois de um registro feito na própria tela,
     mantendo aba e rolagem; a rotina de segundo plano guarda o
@@ -23,7 +25,7 @@ instalações. Não reescrever a tela a partir de especificação em texto.
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `1a89b3f8`
+## Código de conferência do fonte: `d9a1af32`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

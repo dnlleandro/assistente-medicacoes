@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.4 — 19/12/2026
+
+- Textos explicativos atrás de ⓘ com popup ao tocar, incluindo
+  "Sem agendamento: é só chegar e ir ao laboratório" em Exames.
+  Avisos e alertas sempre visíveis. Código: d9a1af32.
+
 ## 1.3.3 — 19/12/2026
 
 - Exames: selos "Digital · arquivo no Drive" e "Impressa · levar o
