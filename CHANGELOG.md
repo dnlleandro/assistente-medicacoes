@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 — 19/12/2026
+
+- Lembretes e confirmações configuráveis por bloco na Administração
+  de quem cuida: lembrete, confirmação e avisar quem cuida, tempos de
+  aviso e de retorno do "ainda não". Código: bc5709b9.
+
 ## 1.4.0 — 19/12/2026
 
 - Confirmação de dose registrada na aba Confirmações da planilha

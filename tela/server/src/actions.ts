@@ -7,7 +7,8 @@
 // Exames e infusão também moram na planilha (abas Exames e Infusões); o
 // banco interno é só cache do retrato e registro de operações, nunca a
 // fonte. As escritas (compra, receita, exame, infusão, confirmação de
-// dose e o liga/desliga da notificação) vão pelo agente,
+// dose, o liga/desliga da notificação e a configuração de lembretes e
+// confirmações por bloco da Administração) vão pelo agente,
 // que escreve na planilha e depois relê chamando salvarSnapshot — a
 // operação só conta como concluída quando a releitura confirma.
 //
@@ -46,6 +47,27 @@ const REFRESH_KEY = "planilha";
 // confirmação: "sim" = ligado. Quem cuida muda pela Administração da
 // tela; a rotina de conferência lê esta chave antes de avisar.
 const CHAVE_NOTIFICACAO = "notificação de confirmação ativa";
+// Lembretes e confirmações configuráveis (1.5.0, Administração de quem
+// cuida): uma chave da Config por bloco e por interruptor —
+// "bloco HH:MM lembrete", "bloco HH:MM confirmação" e
+// "bloco HH:MM avisar quem cuida", valor "sim"/"não" — mais os tempos
+// gerais abaixo. Quem executa é a rotina do Muse de quem toma
+// (lembrete com "Tomei"/"Ainda não"; "Ainda não" retorna depois do
+// tempo configurado, até o teto de retornos) e a conferência de quem
+// cuida (avisa no Muse dele se faltar confirmação depois do tempo
+// configurado, só nos blocos com "avisar quem cuida" ligado e com o
+// serviço de notificação ligado). Chave ausente vale o padrão da tela:
+// lembrete ligado em todos os blocos; confirmação ligada, menos no
+// bloco das 07:00; avisar quem cuida só nos blocos das 08:00 e das
+// 14:00; tempos 90/10/3. Salvar pela Administração grava todas as
+// chaves de uma vez, materializando os padrões na planilha.
+// A pausa de quem toma vence qualquer configuração: a rotina dela
+// grava "sim" em CHAVE_PAUSA_LEMBRETES ao pausar (e "não" ao retomar);
+// a Administração só mostra esse estado, nunca muda a pausa.
+const CHAVE_AVISO_SEM_CONFIRMACAO = "aviso sem confirmação após (minutos)";
+const CHAVE_RETORNO_AINDA_NAO = "retorno do ainda não (minutos)";
+const CHAVE_RETORNOS_MAXIMOS = "retornos máximos por bloco";
+const CHAVE_PAUSA_LEMBRETES = "lembretes pausados por quem toma";
 const FUSO = CONFIG.fuso;
 const STALE_MS = 60 * 60 * 1000;
 
@@ -367,7 +389,7 @@ function instrucoesLeitura(): string {
   return [
     `Leia a planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) com o conector Google Sheets:`,
     `/opt/hatch/bin/hatch_gws_cli sheets spreadsheets values get --params '{"spreadsheetId":"${PLANILHA_ID}","range":"<ABA>"}'`,
-    `para as abas: "Medicações!A1:N100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Config!A1:B50" e "Movimentos!A1:G1000".`,
+    `para as abas: "Medicações!A1:N100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Config!A1:B100" e "Movimentos!A1:G1000".`,
     `Depois chame a ação salvarSnapshot deste Space com os valores EXATAMENTE como estão nas células (texto, sem converter números, sem inventar nada), pulando a linha de cabeçalho de cada aba:`,
     `- medicacoes: colunas Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em → medicamento, dose, cpPorDose, horarios, frequencia, controlado, status, consumoCpDia, totalDia, observacao, sus, processoSusMeses, receitaSus, processoSusVenceEm. Célula vazia ou ausente = "".`,
     `- estoque: Medicamento, Saldo registrado (cp), Consumo cp/dia, Dias restantes, Etiqueta → medicamento, saldoCp, consumoCpDia, diasRestantes, etiqueta.`,
@@ -509,7 +531,10 @@ type Verificacao =
   | { tipo: "infusao-proxima"; proximaInfusao: string }
   | { tipo: "infusao-cadastro"; campos: Record<string, string> }
   | { tipo: "confirmacao-presente"; id: string }
-  | { tipo: "config-valor"; chave: string; valor: string };
+  | { tipo: "config-valor"; chave: string; valor: string }
+  // Configuração de lembretes/confirmações (1.5.0): todas as chaves
+  // gravadas precisam aparecer na Config relida com o valor esperado.
+  | { tipo: "config-valores"; valores: Record<string, string> };
 
 function campoConfere(esperado: string, lido: string): boolean {
   const a = esperado.trim().replace(/\s+/g, " ").toLowerCase();
@@ -538,6 +563,14 @@ function verificacaoConfere(verificacao: Verificacao, dados: Snapshot): boolean 
       (c) => c.chave.trim().toLowerCase() === verificacao.chave,
     );
     return Boolean(linha && campoConfere(verificacao.valor, linha.valor));
+  }
+  if (verificacao.tipo === "config-valores") {
+    return Object.entries(verificacao.valores).every(([chave, valor]) => {
+      const linha = dados.config.find(
+        (c) => c.chave.trim().toLowerCase() === chave,
+      );
+      return Boolean(linha && campoConfere(valor, linha.valor));
+    });
   }
   if (verificacao.tipo === "infusao-proxima") {
     const linha = (dados.infusoes ?? []).find((i) => i.medicamento.trim());
@@ -1545,6 +1578,116 @@ export const Actions = {
             valor,
           },
         },
+      );
+    },
+  }),
+
+  // Administração (1.5.0, só quem cuida): lembretes e confirmações
+  // configuráveis por bloco. Grava na Config, de uma vez, as três
+  // chaves de cada bloco ("bloco HH:MM lembrete/confirmação/avisar
+  // quem cuida", sim/não) e os três tempos gerais — assim a planilha
+  // fica com a configuração inteira explícita, sem depender de padrão
+  // de tela. A pausa de quem toma (CHAVE_PAUSA_LEMBRETES) e a chave do
+  // serviço de notificação não são tocadas aqui.
+  salvarConfiguracaoLembretes: defineAction({
+    description:
+      "Salva, na Administração de quem cuida, a configuração de lembretes e confirmações por bloco (lembrete, confirmação e avisar quem cuida, sim/não nas chaves 'bloco HH:MM ...' da aba Config) e os tempos gerais (aviso sem confirmação, retorno do 'ainda não' e retornos máximos por bloco), pelo agente, relendo a planilha para confirmar. Só quem cuida pode mudar.",
+    request: z.object({
+      blocos: z
+        .array(
+          z.object({
+            bloco: z
+              .string()
+              .trim()
+              .regex(/^\d{1,2}:\d{2}$/, "Bloco no formato hh:mm"),
+            lembrete: z.boolean(),
+            confirmacao: z.boolean(),
+            avisarQuemCuida: z.boolean(),
+          }),
+        )
+        .min(1)
+        .max(12),
+      avisoAposMinutos: z.number().int().min(5).max(1440),
+      retornoAindaNaoMinutos: z.number().int().min(1).max(180),
+      retornosMaximos: z.number().int().min(0).max(10),
+    }),
+    response: z.object({ operacaoId: z.number() }),
+    async handler(ctx, args) {
+      exigirQuemCuida(
+        "Administração",
+        "A Administração fica com quem cuida: nesta instalação (quem toma) os lembretes e confirmações não podem ser configurados.",
+      );
+      const normalizar = (valor: string) => {
+        const [h = "0", m = "00"] = valor.split(":");
+        return `${h.padStart(2, "0")}:${m}`;
+      };
+      const blocos = args.blocos.map((b) => ({
+        ...b,
+        bloco: normalizar(b.bloco),
+      }));
+      if (new Set(blocos.map((b) => b.bloco)).size !== blocos.length) {
+        throw new Error("Bloco repetido na configuração. Recarregue a tela.");
+      }
+      // Cada bloco precisa existir no cadastro atual, como na
+      // confirmação de dose: configurar horário que não é bloco nenhum
+      // não entra na planilha.
+      const atual = await lerSnapshot(ctx);
+      if (atual) {
+        const doCadastro = new Set<string>();
+        for (const med of atual.dados.medicacoes) {
+          if (med.status.toLowerCase() !== "ativo") continue;
+          for (const parte of med.horarios.split(",")) {
+            const horario = parte.trim();
+            if (/^\d{1,2}:\d{2}$/.test(horario)) {
+              doCadastro.add(normalizar(horario));
+            }
+          }
+        }
+        const fora = blocos.find(
+          (b) => doCadastro.size > 0 && !doCadastro.has(b.bloco),
+        );
+        if (fora) {
+          throw new Error(
+            `O bloco das ${fora.bloco} não está no cadastro atual. Toque em Atualizar e tente de novo.`,
+          );
+        }
+      }
+      const simNao = (ligado: boolean) => (ligado ? "sim" : "não");
+      const itens: [string, string][] = [];
+      for (const b of blocos) {
+        itens.push([`bloco ${b.bloco} lembrete`, simNao(b.lembrete)]);
+        itens.push([`bloco ${b.bloco} confirmação`, simNao(b.confirmacao)]);
+        itens.push([
+          `bloco ${b.bloco} avisar quem cuida`,
+          simNao(b.avisarQuemCuida),
+        ]);
+      }
+      itens.push([CHAVE_AVISO_SEM_CONFIRMACAO, String(args.avisoAposMinutos)]);
+      itens.push([
+        CHAVE_RETORNO_AINDA_NAO,
+        String(args.retornoAindaNaoMinutos),
+      ]);
+      itens.push([CHAVE_RETORNOS_MAXIMOS, String(args.retornosMaximos)]);
+      const valores = Object.fromEntries(itens);
+      return criarOperacao(
+        ctx,
+        "administracao-notificacao",
+        "Salvando a configuração de lembretes e confirmações",
+        (operacaoId) =>
+          [
+            `Atualize a configuração de lembretes e confirmações na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            ``,
+            `Pares chave/valor a gravar na aba Config, exatamente assim: ${JSON.stringify(itens)}`,
+            ``,
+            `1. Leia "Config!A1:B100" uma vez e monte o mapa das linhas existentes (número da linha contando o cabeçalho; chave comparada sem espaços nas pontas e sem diferenciar maiúsculas).`,
+            `2. Para cada par: achando a chave, escreva só a célula do valor (spreadsheets values update, range "Config!B{R}", valueInputOption "RAW", values: [[valor]]), sem alterar a chave nem nenhuma outra célula. Não achando, escreva o par inteiro na primeira linha totalmente vazia (range "Config!A{N}:B{N}", RAW, values: [[chave, valor]]) e considere essa linha ocupada para os próximos pares, para nenhum par sobrescrever outro.`,
+            `3. Não toque em nenhuma outra chave da Config — em especial "${CHAVE_NOTIFICACAO}" e "${CHAVE_PAUSA_LEMBRETES}" ficam exatamente como estão.`,
+            `4. Leia "Config!A1:B100" de volta e confira cada par gravado. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `5. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na Config relida todas as chaves acima com os valores gravados.`,
+            ``,
+            instrucoesLeitura(),
+          ].join("\n"),
+        { verificacao: { tipo: "config-valores", valores } },
       );
     },
   }),

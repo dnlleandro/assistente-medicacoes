@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.4.0
+# Código-fonte de referência da tela — skill 1.5.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -35,11 +35,31 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     servidor recusa): liga/desliga a notificação de confirmação
     gravando sim/não na chave "notificação de confirmação ativa" da
     Config, confirmado pela releitura.
+  - Lembretes e confirmações configuráveis na Administração (1.5.0):
+    uma linha por bloco do cadastro com interruptores de lembrete,
+    confirmação e avisar quem cuida, gravando sim/não nas chaves
+    "bloco HH:MM lembrete", "bloco HH:MM confirmação" e
+    "bloco HH:MM avisar quem cuida" da Config, mais os tempos
+    "aviso sem confirmação após (minutos)" (padrão 90),
+    "retorno do ainda não (minutos)" (padrão 10) e
+    "retornos máximos por bloco" (padrão 3). Salvar grava todas as
+    chaves de uma vez, confirmado pela releitura. Chave ausente vale
+    o padrão: lembrete ligado em todos os blocos; confirmação
+    ligada, menos no bloco das 07:00; avisar quem cuida só nos
+    blocos das 08:00 e das 14:00. Bloco sem confirmação configurada
+    não pede confirmação na tela Hoje. A pausa de quem toma vence a
+    configuração: a rotina dela grava sim/não na chave
+    "lembretes pausados por quem toma" e a Administração só mostra
+    esse estado. Quem executa o lembrete ("Tomei"/"Ainda não", com
+    retorno no tempo configurado até o teto) é a rotina do Muse de
+    quem toma; quem avisa a falta de confirmação é a conferência de
+    quem cuida, só nos blocos com aviso ligado e com o serviço de
+    notificação ligado.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `9dc39835`
+## Código de conferência do fonte: `bc5709b9`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

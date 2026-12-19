@@ -1403,11 +1403,13 @@ function Hoje({
                   </li>
                 ))}
               </ul>
-              <ConfirmarBloco
-                bloco={bloco.horario}
-                naoTomouRegistrado={horarioNaoTomou(bloco.horario)}
-                acompanharOperacao={acompanharOperacao}
-              />
+              {confirmacaoAtivaDoBloco(dados, bloco.horario) && (
+                <ConfirmarBloco
+                  bloco={bloco.horario}
+                  naoTomouRegistrado={horarioNaoTomou(bloco.horario)}
+                  acompanharOperacao={acompanharOperacao}
+                />
+              )}
             </article>
           );
         })}
@@ -1469,13 +1471,14 @@ function Hoje({
                           </li>
                         ))}
                       </ul>
-                      {!confirmado && (
-                        <ConfirmarBloco
-                          bloco={bloco.horario}
-                          naoTomouRegistrado={horarioNaoTomou(bloco.horario)}
-                          acompanharOperacao={acompanharOperacao}
-                        />
-                      )}
+                      {!confirmado &&
+                        confirmacaoAtivaDoBloco(dados, bloco.horario) && (
+                          <ConfirmarBloco
+                            bloco={bloco.horario}
+                            naoTomouRegistrado={horarioNaoTomou(bloco.horario)}
+                            acompanharOperacao={acompanharOperacao}
+                          />
+                        )}
                     </>
                   )}
                 </article>
@@ -1620,12 +1623,127 @@ function ConfirmarBloco({
   );
 }
 
-// ---- Administração (1.4.0, só quem cuida) ----
-// Liga/desliga o serviço de notificação de confirmação: a chave
-// "notificação de confirmação ativa" da Config da planilha. Ligado, se
-// a confirmação do bloco não for registrada, quem cuida é avisado aqui
-// no Muse — sem e-mail. Quem toma não vê esta área (nem o botão), e o
-// servidor recusa a mudança fora do papel quem-cuida.
+// ---- Lembretes e confirmações configuráveis (1.5.0) ----
+// A configuração mora na Config da planilha: por bloco, as chaves
+// "bloco HH:MM lembrete", "bloco HH:MM confirmação" e
+// "bloco HH:MM avisar quem cuida" (sim/não), mais os tempos gerais.
+// Chave ausente vale o padrão combinado: lembrete ligado em todos os
+// blocos; confirmação ligada, menos no bloco das 07:00; avisar quem
+// cuida só nos blocos das 08:00 e das 14:00; aviso após 90 minutos sem
+// confirmação, retorno do "ainda não" em 10 minutos, no máximo 3
+// retornos por bloco. Salvar na Administração grava todas as chaves de
+// uma vez. A pausa de quem toma ("lembretes pausados por quem toma")
+// vence qualquer configuração e só é mostrada aqui, nunca mudada.
+const CHAVE_AVISO_SEM_CONFIRMACAO = "aviso sem confirmação após (minutos)";
+const CHAVE_RETORNO_AINDA_NAO = "retorno do ainda não (minutos)";
+const CHAVE_RETORNOS_MAXIMOS = "retornos máximos por bloco";
+const CHAVE_PAUSA_LEMBRETES = "lembretes pausados por quem toma";
+const BLOCOS_PADRAO = ["07:00", "08:00", "14:00", "20:00", "21:00"];
+
+function normalizarHorario(valor: string): string {
+  const [h = "0", m = "00"] = valor.trim().split(":");
+  return `${h.padStart(2, "0")}:${m}`;
+}
+
+function valorConfig(dados: Snapshot, chave: string): string | null {
+  const linha = dados.config.find(
+    (c) => c.chave.trim().toLowerCase() === chave,
+  );
+  return linha ? linha.valor.trim() : null;
+}
+
+function configSimNao(
+  dados: Snapshot,
+  chave: string,
+  padrao: boolean,
+): boolean {
+  const valor = valorConfig(dados, chave);
+  if (valor === null || valor === "") return padrao;
+  return ["sim", "true", "ativo", "ligado", "pausado"].includes(
+    valor.toLowerCase(),
+  );
+}
+
+function configNumero(
+  dados: Snapshot,
+  chave: string,
+  padrao: number,
+): number {
+  const valor = valorConfig(dados, chave);
+  const n = valor === null ? null : numeroPt(valor);
+  return n !== null && Number.isFinite(n) ? Math.round(n) : padrao;
+}
+
+interface ConfigBloco {
+  bloco: string;
+  lembrete: boolean;
+  confirmacao: boolean;
+  avisarQuemCuida: boolean;
+}
+
+function configDoBloco(dados: Snapshot, bloco: string): ConfigBloco {
+  const horario = normalizarHorario(bloco);
+  return {
+    bloco: horario,
+    lembrete: configSimNao(dados, `bloco ${horario} lembrete`, true),
+    confirmacao: configSimNao(
+      dados,
+      `bloco ${horario} confirmação`,
+      horario !== "07:00",
+    ),
+    avisarQuemCuida: configSimNao(
+      dados,
+      `bloco ${horario} avisar quem cuida`,
+      horario === "08:00" || horario === "14:00",
+    ),
+  };
+}
+
+// Bloco sem confirmação configurada não pede confirmação na tela Hoje.
+function confirmacaoAtivaDoBloco(dados: Snapshot, bloco: string): boolean {
+  return configDoBloco(dados, bloco).confirmacao;
+}
+
+function Interruptor({
+  ligado,
+  rotulo,
+  disabled,
+  onClick,
+}: {
+  ligado: boolean;
+  rotulo: string;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={ligado}
+      aria-label={rotulo}
+      disabled={disabled}
+      onClick={onClick}
+      className={`relative h-8 w-14 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+        ligado ? "bg-[var(--accent-strong)]" : "bg-[var(--border)]"
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
+          ligado ? "left-7" : "left-1"
+        }`}
+      />
+    </button>
+  );
+}
+
+// ---- Administração (1.4.0 + lembretes configuráveis 1.5.0, só quem
+// cuida) ----
+// Liga/desliga o serviço de notificação de confirmação e configura,
+// por bloco, lembrete, confirmação e aviso a quem cuida, gravando na
+// Config da planilha. Quem toma não vê esta área (nem o botão), e o
+// servidor recusa a mudança fora do papel quem-cuida. A pausa de quem
+// toma aparece aqui e vence a configuração.
 function Administracao({
   dados,
   operacoes,
@@ -1672,10 +1790,114 @@ function Administracao({
       ),
   });
 
+  // Blocos do cadastro (diários), na ordem do dia; sem cadastro lido,
+  // os blocos padrão combinados.
+  const horariosCadastro = montarBlocos(dados.medicacoes).map((b) =>
+    normalizarHorario(b.horario),
+  );
+  const blocos = (
+    horariosCadastro.length > 0 ? horariosCadastro : BLOCOS_PADRAO
+  ).map((horario) => configDoBloco(dados, horario));
+  const tempos = {
+    avisoAposMinutos: configNumero(dados, CHAVE_AVISO_SEM_CONFIRMACAO, 90),
+    retornoAindaNaoMinutos: configNumero(dados, CHAVE_RETORNO_AINDA_NAO, 10),
+    retornosMaximos: configNumero(dados, CHAVE_RETORNOS_MAXIMOS, 3),
+  };
+
+  // Tempos editáveis: o campo acompanha a planilha quando não há
+  // edição em curso; edição em curso nunca é apagada por dado novo.
+  const [temposEditados, setTemposEditados] = useState(tempos);
+  const temposDaPlanilha = useRef(tempos);
+  useEffect(() => {
+    const anterior = temposDaPlanilha.current;
+    temposDaPlanilha.current = tempos;
+    setTemposEditados((atual) =>
+      atual.avisoAposMinutos === anterior.avisoAposMinutos &&
+      atual.retornoAindaNaoMinutos === anterior.retornoAindaNaoMinutos &&
+      atual.retornosMaximos === anterior.retornosMaximos
+        ? tempos
+        : atual,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tempos.avisoAposMinutos, tempos.retornoAindaNaoMinutos, tempos.retornosMaximos]);
+  const temposAlterados =
+    temposEditados.avisoAposMinutos !== tempos.avisoAposMinutos ||
+    temposEditados.retornoAindaNaoMinutos !== tempos.retornoAindaNaoMinutos ||
+    temposEditados.retornosMaximos !== tempos.retornosMaximos;
+  const temposValidos =
+    Number.isInteger(temposEditados.avisoAposMinutos) &&
+    temposEditados.avisoAposMinutos >= 5 &&
+    temposEditados.avisoAposMinutos <= 1440 &&
+    Number.isInteger(temposEditados.retornoAindaNaoMinutos) &&
+    temposEditados.retornoAindaNaoMinutos >= 1 &&
+    temposEditados.retornoAindaNaoMinutos <= 180 &&
+    Number.isInteger(temposEditados.retornosMaximos) &&
+    temposEditados.retornosMaximos >= 0 &&
+    temposEditados.retornosMaximos <= 10;
+
+  const salvarConfig = useMutation({
+    meta: { skipAutoInvalidate: true },
+    mutationFn: (nova: {
+      blocos: ConfigBloco[];
+      avisoAposMinutos: number;
+      retornoAindaNaoMinutos: number;
+      retornosMaximos: number;
+    }) => api.salvarConfiguracaoLembretes(nova),
+    onSuccess: () => {
+      setErro("");
+      setAviso("Salvando a configuração na planilha…");
+      acompanharOperacao();
+    },
+    onError: (e) =>
+      setErro(
+        e instanceof Error
+          ? e.message
+          : "Não consegui salvar a configuração. Tente de novo.",
+      ),
+  });
+  const ocupado = salvando || alternar.isPending || salvarConfig.isPending;
+
+  const alternarBloco = (
+    bloco: string,
+    campo: "lembrete" | "confirmacao" | "avisarQuemCuida",
+  ) => {
+    salvarConfig.mutate({
+      blocos: blocos.map((b) =>
+        b.bloco === bloco ? { ...b, [campo]: !b[campo] } : b,
+      ),
+      ...tempos,
+    });
+  };
+
+  const pausaValor = valorConfig(dados, CHAVE_PAUSA_LEMBRETES);
+  const pausados = configSimNao(dados, CHAVE_PAUSA_LEMBRETES, false);
+
   const confirmacoesHoje = dados.confirmacoes.filter((c) => {
     const d = parseDataBR(c.data || c.dataHora);
     return d && diasEntre(agora.data, d) === 0;
   });
+
+  const campoTempo = (
+    rotulo: string,
+    chave: keyof typeof temposEditados,
+    campos: Record<string, unknown>,
+  ) => (
+    <label className="block text-sm font-medium">
+      {rotulo}
+      <input
+        {...campos}
+        aria-label={rotulo}
+        value={Number.isNaN(temposEditados[chave]) ? "" : temposEditados[chave]}
+        onChange={(e) =>
+          setTemposEditados((atual) => ({
+            ...atual,
+            [chave]: e.target.value === "" ? NaN : Number(e.target.value),
+          }))
+        }
+        className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)]"
+      />
+    </label>
+  );
 
   return (
     <div className="space-y-4">
@@ -1696,27 +1918,15 @@ function Administracao({
               </p>
             )}
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={ativa}
-            aria-label="Notificação de confirmação"
-            disabled={alternar.isPending || salvando}
+          <Interruptor
+            ligado={ativa}
+            rotulo="Notificação de confirmação"
+            disabled={ocupado}
             onClick={() => alternar.mutate(!ativa)}
-            className={`relative h-8 w-14 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-              ativa ? "bg-[var(--accent-strong)]" : "bg-[var(--border)]"
-            }`}
-          >
-            <span
-              aria-hidden="true"
-              className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
-                ativa ? "left-7" : "left-1"
-              }`}
-            />
-          </button>
+          />
         </div>
         <p className="mt-2 text-sm font-semibold" aria-live="polite">
-          {salvando || alternar.isPending
+          {ocupado
             ? "Salvando na planilha…"
             : ativa
               ? "Serviço ligado"
@@ -1730,6 +1940,130 @@ function Administracao({
             {erro}
           </p>
         )}
+      </section>
+
+      <section
+        aria-label="Lembretes e confirmações por bloco"
+        className="rounded-[var(--radius)] bg-white p-5"
+      >
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-bold">Lembretes e confirmações</h2>
+          <BotaoInfo titulo="Lembretes e confirmações">
+            <p>
+              Por bloco: <strong>lembrete</strong> avisa{" "}
+              {CONFIG_PUBLICA.nomeQuemToma} na hora de tomar, com as opções
+              “Tomei” e “Ainda não”; <strong>confirmação</strong> pede o
+              registro de que tomou; <strong>avisar quem cuida</strong>{" "}
+              avisa você aqui no Muse se a confirmação não vier no tempo
+              configurado (só com o serviço de notificação ligado). “Ainda
+              não” volta a perguntar no tempo de retorno, até o máximo de
+              retornos por bloco; depois, silêncio até a janela do seu
+              aviso. A configuração fica na planilha e vale pros dois
+              lados.
+            </p>
+          </BotaoInfo>
+        </div>
+
+        {pausados ? (
+          <p
+            className="mt-3 rounded-xl bg-[#fdf3e3] px-3 py-2 text-sm font-semibold text-[#7a4b12]"
+            role="status"
+          >
+            ⏸️ Lembretes pausados por {CONFIG_PUBLICA.nomeQuemToma}
+            {pausaValor &&
+            !["sim", "true", "ativo", "ligado", "pausado"].includes(
+              pausaValor.toLowerCase(),
+            )
+              ? `: ${pausaValor}`
+              : ""}
+            . A pausa dela vence esta configuração: nenhum lembrete ou
+            aviso sai enquanto estiver pausado.
+          </p>
+        ) : (
+          <p className="mt-3 text-sm text-[var(--dim)]" role="status">
+            Lembretes não estão pausados por {CONFIG_PUBLICA.nomeQuemToma}.
+          </p>
+        )}
+
+        <div
+          className="mt-4 grid grid-cols-[3.25rem_1fr_1fr_1fr] items-end gap-2 text-center text-xs font-bold text-[var(--dim)]"
+          aria-hidden="true"
+        >
+          <span className="text-left">Bloco</span>
+          <span>Lembrete</span>
+          <span>Confirmação</span>
+          <span>Avisar quem cuida</span>
+        </div>
+        <ul className="divide-y divide-[var(--border)]">
+          {blocos.map((b) => (
+            <li
+              key={b.bloco}
+              className="grid grid-cols-[3.25rem_1fr_1fr_1fr] items-center gap-2 py-3"
+            >
+              <span className="text-base font-extrabold">{b.bloco}</span>
+              <span className="flex justify-center">
+                <Interruptor
+                  ligado={b.lembrete}
+                  rotulo={`Lembrete do bloco das ${b.bloco}`}
+                  disabled={ocupado}
+                  onClick={() => alternarBloco(b.bloco, "lembrete")}
+                />
+              </span>
+              <span className="flex justify-center">
+                <Interruptor
+                  ligado={b.confirmacao}
+                  rotulo={`Confirmação do bloco das ${b.bloco}`}
+                  disabled={ocupado}
+                  onClick={() => alternarBloco(b.bloco, "confirmacao")}
+                />
+              </span>
+              <span className="flex justify-center">
+                <Interruptor
+                  ligado={b.avisarQuemCuida}
+                  rotulo={`Avisar quem cuida no bloco das ${b.bloco}`}
+                  disabled={ocupado}
+                  onClick={() => alternarBloco(b.bloco, "avisarQuemCuida")}
+                />
+              </span>
+            </li>
+          ))}
+        </ul>
+
+        <div className="mt-4 space-y-3">
+          {campoTempo(
+            "Avisar quem cuida após sem confirmação (minutos)",
+            "avisoAposMinutos",
+            FIELDS.salvarConfiguracaoLembretes.avisoAposMinutos,
+          )}
+          {campoTempo(
+            "Retorno do “ainda não” (minutos)",
+            "retornoAindaNaoMinutos",
+            FIELDS.salvarConfiguracaoLembretes.retornoAindaNaoMinutos,
+          )}
+          {campoTempo(
+            "Retornos máximos por bloco",
+            "retornosMaximos",
+            FIELDS.salvarConfiguracaoLembretes.retornosMaximos,
+          )}
+          {temposAlterados && !temposValidos && (
+            <p className="text-sm text-[#a33b3b]" role="alert">
+              Confira os tempos: aviso de 5 a 1440 minutos, retorno de 1 a
+              180 minutos e retornos de 0 a 10.
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={ocupado || !temposAlterados || !temposValidos}
+            onClick={() =>
+              salvarConfig.mutate({ blocos, ...temposEditados })
+            }
+            className="rounded-full bg-[var(--accent)] px-4 py-2 font-bold text-[var(--on-accent)] disabled:opacity-50"
+          >
+            {salvarConfig.isPending || salvando
+              ? "Salvando…"
+              : "Salvar tempos"}
+          </button>
+        </div>
       </section>
 
       <section className="rounded-[var(--radius)] bg-white p-5">
@@ -5779,12 +6113,16 @@ function Sobre({
             mês seguinte.
           </p>
           <p>
-            <strong>Confirmação e notificação:</strong> na tela Hoje, cada bloco pode ser
-            confirmado como tomado ou não tomado, com conferência antes de registrar; o
-            registro vai para a aba Confirmações da planilha, com data, bloco, horário da
-            resposta e quem registrou. Se o serviço estiver ligado na Administração de quem
-            cuida, a falta de confirmação gera aviso para quem cuida aqui no Muse — sem
-            e-mail. Desligado, nenhum aviso sai.
+            <strong>Confirmação e notificação:</strong> na tela Hoje, cada bloco com
+            confirmação configurada pode ser confirmado como tomado ou não tomado, com
+            conferência antes de registrar; o registro vai para a aba Confirmações da
+            planilha, com data, bloco, horário da resposta e quem registrou. Na
+            Administração de quem cuida, cada bloco tem lembrete, confirmação e aviso a
+            quem cuida configuráveis, com os tempos de aviso e de retorno do “ainda não”;
+            a configuração fica na planilha e vale pros dois lados. Se o serviço estiver
+            ligado e o bloco tiver aviso a quem cuida, a falta de confirmação gera aviso
+            para quem cuida aqui no Muse — sem e-mail. A pausa de quem toma vence a
+            configuração: pausado, nenhum lembrete ou aviso sai.
           </p>
           <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e
