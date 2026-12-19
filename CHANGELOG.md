@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.3 — 19/12/2026
+
+- Estado da atualização sobrevive a fechar e reabrir a tela;
+  andamento travado é reconhecido e comunicado, com saída oferecida.
+
 ## 1.1.2 — 19/12/2026
 
 - Cadastro de exame igual nos dois lados: seção expansível na aba,

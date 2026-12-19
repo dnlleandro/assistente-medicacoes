@@ -108,3 +108,17 @@ nada aconteceu, nem tocando de novo. Pedido sem executor é defeito:
   pedir na conversa, em vez de prometer que "quando terminar" mostra.
 - A atualização só é considerada feita quando a tela relê e mostra a
   versão nova no rodapé, com as mudanças visíveis.
+
+## Correção 1.1.3: estado da atualização sobrevive a fechar a tela
+
+No teste real de 19/12/2026 a atualização ficou "em andamento" e, ao
+fechar e reabrir, a tela voltou ao normal sem mostrar andamento nem
+resultado. Correção:
+
+- O estado da atualização (em andamento desde quando, concluída ou
+  falhou) é guardado e reaparece ao reabrir a tela, até a pessoa ver o
+  resultado.
+- Andamento sem progresso por tempo demais é tratado como travado: a
+  tela diz que travou, desde quando, e oferece tentar de novo ou pedir
+  na conversa. Nunca "em andamento" eterno.
+- Horários mostrados na tela são sempre no fuso da pessoa.
