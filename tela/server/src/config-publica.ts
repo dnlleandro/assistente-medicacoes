@@ -6,12 +6,18 @@
 // (server/src/actions.ts, via config.ts) leem daqui — nenhum outro
 // arquivo repete esses valores.
 //
-// Papel da instalação, escolhido na instalação da skill:
+// Papel da instalação, escolhido na instalação da skill, junto com os
+// nomes de quem cuida e de quem toma (perguntados na instalação —
+// nenhum nome vem fixo no fonte):
 // - "quem-cuida": acompanha e administra (registra compra, corrige
-//   saldo); a tela inicial mostra o selo discreto "· quem cuida".
-// - "quem-toma": a tela é da pessoa que toma a medicação; sem selo e
-//   com o Estoque somente leitura (sem registrar compra nem corrigir
-//   saldo, na tela e no servidor).
+//   saldo).
+// - "quem-toma": a tela é da pessoa que toma a medicação, com o
+//   Estoque somente leitura (sem registrar compra nem corrigir saldo,
+//   na tela e no servidor).
+// Acima dos menus, os dois lados mostram a mesma linha "Quem cuida:
+// <nome> - Quem toma: <nome>", com o lado de quem está usando a tela
+// em destaque (negrito) e o outro lado discreto. O título do
+// assistente é só "Medicações", sem nome de pessoa.
 //
 // codigoFonte: código curto de conferência do fonte — os 8 primeiros
 // caracteres hexadecimais do SHA-256 dos arquivos-fonte de referência
@@ -21,10 +27,13 @@
 // versão. O cálculo está documentado no manifesto da exportação.
 export const CONFIG_PUBLICA = {
   papel: "quem-cuida" as "quem-cuida" | "quem-toma",
-  versao: "1.3.0",
+  versao: "1.3.1",
   dataVersao: "19/12/2026",
-  codigoFonte: "785ea9f3",
-  titulo: "Medicações de QUEM_TOMA",
+  codigoFonte: "5b895ee9",
+  titulo: "Medicações",
+  // Nome da planilha Google compartilhada (fonte da verdade), como ela
+  // se chama no Drive — separado do título da tela, que é genérico.
+  nomePlanilha: "Medicações de QUEM_TOMA",
   nomeQuemToma: "QUEM_TOMA",
   nomeQuemCuida: "QUEM_CUIDA",
   fuso: "America/Sao_Paulo",

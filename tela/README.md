@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.3.0
+# Código-fonte de referência da tela — skill 1.3.1
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -9,14 +9,17 @@ instalações. Não reescrever a tela a partir de especificação em texto.
 - `server/src/config-publica.ts` — papel (`"quem-cuida"` ou
   `"quem-toma"`, escolhido na instalação), título e nomes. Versão e
   código de conferência vêm da versão publicada; não editar.
-  - quem cuida: selo discreto "· quem cuida" na tela inicial, registra
-    compra e corrige saldo no Estoque.
-  - quem toma: sem selo, Estoque somente leitura (tela e servidor).
+  - Acima dos menus, os dois lados mostram "Quem cuida: <nome> - Quem
+    toma: <nome>", com o lado de quem usa a tela em destaque (negrito).
+    Título só "Medicações", sem nome de pessoa; os nomes de quem cuida
+    e de quem toma são perguntados na instalação.
+  - quem cuida: registra compra e corrige saldo no Estoque.
+  - quem toma: Estoque somente leitura (tela e servidor).
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `785ea9f3`
+## Código de conferência do fonte: `5b895ee9`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

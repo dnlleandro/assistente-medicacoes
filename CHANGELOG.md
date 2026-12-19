@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 — 19/12/2026
+
+- Space chamado só "Medicações"; instalação pede os nomes de quem
+  cuida e de quem toma, nenhum nome fixo no código.
+- Linha "Quem cuida: <nome> - Quem toma: <nome>" com destaque para
+  quem usa a tela. Código de conferência do fonte: 5b895ee9.
+
 ## 1.3.0 — 19/12/2026
 
 - Código-fonte único da tela publicado em `tela/`: instalar e

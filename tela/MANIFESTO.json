@@ -1,6 +1,6 @@
 {
-  "versao": "1.3.0",
-  "codigoFonte": "785ea9f3",
+  "versao": "1.3.1",
+  "codigoFonte": "5b895ee9",
   "comoCalcular": "SHA-256 (8 primeiros hex) sobre os arquivos de 'arquivosCodigo' em ordem alfabética, cada um precedido do caminho relativo e de um byte zero, seguido do conteúdo e de um byte zero. Arquivos de configuração, README e MANIFESTO ficam fora.",
   "arquivosCodigo": [
     "bunfig.toml",
@@ -31,7 +31,7 @@
     "bunfig.toml": "77c99038fe2cbbdb274e3b324fc20cd0a02a3d3c1db2674d8703e0d2c8b7145e",
     "client/build.mjs": "e828666e5d505cbc481c7ddddd0d16000832fc26faf4177f3e312db2fdf1c4cc",
     "client/index.html": "be20bb0ad81cfe57b58c9de2168268702d05bd91bfdfae724412fb03c502ce58",
-    "client/src/App.tsx": "daf2f1d931d381cedcf8efd1492119d7119f6daddbff1b1fdaaf6f48a1ae6973",
+    "client/src/App.tsx": "122ae64652d97195c7387f1af11f7b4a4e1390aea0e13db88c37b0cf47f642c4",
     "client/src/api.ts": "b37eff4d0ae161ae983d7fe49eab48f352dd64b832deb93d6298d7e689885f69",
     "client/src/globals.d.ts": "35d26ea66c86da9701e4f4b467913481ffeae910761cea34c775c5dacb7f8eaa",
     "client/src/main.tsx": "300d8cb852036ce595743f0941fe91a34f16714730d40718ff6712e6d9253b2a",
@@ -47,7 +47,7 @@
     "drizzle/0008_estado_atualizacao_assistente.sql": "972d0304039ec376f076937857cdfa6d35cbbc81ef2e21c9dac3324b49a2910a",
     "drizzle/0009_executor_atualizacao_progresso_e_tentativas.sql": "1a8dde39fe0ca125c1e249501212bd8f37148361cbb695667654a409f2ec329c",
     "drizzle/0010_compatibilidade_atualizacao_esquema_e_resultado.sql": "eb87b70a9895b9ac021d5dc925fa2c0765d4bfa065ae2f485400d6b4bb8460c9",
-    "server/src/actions.ts": "81736be7882b000bdfbe4f387c17378402b85de8c40d1b37577af80c323c008b",
+    "server/src/actions.ts": "484df6ac72ceb2dec83f89f4545c56dab13e4f51e71adcd3b8b56494f8cb0f65",
     "server/src/schema.ts": "69d6c2ee9ce2505b912921b7034f28f0e01cb5abc4463432b26eb6692d5d2fb7",
     "server/tsconfig.json": "5698f6c130a85287640ab69e8ea859d49aba21266333a68494afc52e92c335a5",
     "tsconfig.base.json": "1000b5fb48cee172a53a1ad37c821330b3f48b227f4fc580070b393e1d80ba1f"

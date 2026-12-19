@@ -550,14 +550,31 @@ export function App() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <main className="mx-auto w-full max-w-2xl px-4 pb-6">
-        {/* Selo discreto de papel: só quem cuida vê, na tela inicial.
-            Quem toma não tem selo — a tela é dela, sem marca de
-            supervisão. */}
-        {QUEM_CUIDA && (
-          <p className="pt-4 text-center text-sm font-semibold text-[var(--dim)]">
-            {CONFIG_PUBLICA.titulo} · quem cuida
-          </p>
-        )}
+        {/* Quem é quem nesta instalação (nomes perguntados na
+            instalação): a mesma linha nos dois lados, com destaque
+            para o lado de quem está usando a tela — quem cuida neste
+            aparelho, quem toma no aparelho dela. */}
+        <p className="pt-4 text-center text-sm">
+          <span
+            className={
+              QUEM_CUIDA
+                ? "font-extrabold text-[var(--accent-strong)]"
+                : "text-[var(--dim)]"
+            }
+          >
+            Quem cuida: {CONFIG_PUBLICA.nomeQuemCuida}
+          </span>
+          <span className="text-[var(--dim)]"> - </span>
+          <span
+            className={
+              QUEM_CUIDA
+                ? "text-[var(--dim)]"
+                : "font-extrabold text-[var(--accent-strong)]"
+            }
+          >
+            Quem toma: {CONFIG_PUBLICA.nomeQuemToma}
+          </span>
+        </p>
         {/* Menu: uma barra branca única; a aba selecionada pinta toda a
             região dela, sem botões soltos arredondados. */}
         <nav
@@ -5105,7 +5122,7 @@ function Sobre({
           </p>
           <p>
             <strong>De onde vêm os dados:</strong> da planilha Google compartilhada
-            &ldquo;{CONFIG_PUBLICA.titulo}&rdquo;, que é a fonte da verdade — inclusive dos
+            &ldquo;{CONFIG_PUBLICA.nomePlanilha}&rdquo;, que é a fonte da verdade — inclusive dos
             exames e da infusão, nas abas próprias da planilha. Esta tela mostra um
             retrato dela e relê a planilha ao abrir e algumas vezes ao dia. Registrar uma compra,
             lançar uma receita — com foto/arquivo ou manualmente, informando medicamento,

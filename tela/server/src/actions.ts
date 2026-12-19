@@ -336,7 +336,7 @@ function numeroPt(valor: string): number | null {
 
 function instrucoesLeitura(): string {
   return [
-    `Leia a planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) com o conector Google Sheets:`,
+    `Leia a planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) com o conector Google Sheets:`,
     `/opt/hatch/bin/hatch_gws_cli sheets spreadsheets values get --params '{"spreadsheetId":"${PLANILHA_ID}","range":"<ABA>"}'`,
     `para as abas: "Medicações!A1:N100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Config!A1:B50" e "Movimentos!A1:G1000".`,
     `Depois chame a ação salvarSnapshot deste Space com os valores EXATAMENTE como estão nas células (texto, sem converter números, sem inventar nada), pulando a linha de cabeçalho de cada aba:`,
@@ -1206,7 +1206,7 @@ export const Actions = {
           const rotulo = op.tipo === "compra" ? "compra" : "correção";
           falha = {
             opId: op.id,
-            mensagemReleitura: `A leitura anterior da planilha "${CONFIG.titulo}" veio desatualizada: o saldo de ${op.medicamento} veio ${String(saldo).replace(".", ",")} cp, mas a ${rotulo} já registrada ${op.tipo === "compra" ? "exige pelo menos" : "deixou o saldo em"} ${String(esperado).replace(".", ",")} cp. Releia a planilha agora, do zero. NÃO escreva nada na planilha nesta releitura; é só leitura, a ${rotulo} já está registrada.`,
+            mensagemReleitura: `A leitura anterior da planilha "${CONFIG.nomePlanilha}" veio desatualizada: o saldo de ${op.medicamento} veio ${String(saldo).replace(".", ",")} cp, mas a ${rotulo} já registrada ${op.tipo === "compra" ? "exige pelo menos" : "deixou o saldo em"} ${String(esperado).replace(".", ",")} cp. Releia a planilha agora, do zero. NÃO escreva nada na planilha nesta releitura; é só leitura, a ${rotulo} já está registrada.`,
             erroConfirmacao: `A ${rotulo} entrou na planilha, mas a tela não conseguiu confirmar o novo saldo. Toque em Atualizar; não registre a ${rotulo} de novo.`,
           };
           break;
@@ -1219,7 +1219,7 @@ export const Actions = {
         if (verificacao && !verificacaoConfere(verificacao, dados)) {
           falha = {
             opId: opAtual.id,
-            mensagemReleitura: `A leitura anterior da planilha "${CONFIG.titulo}" ainda não confirmou este registro: ${opAtual.detalhe}. Releia a planilha agora, do zero, incluindo as abas Exames e Infusões. NÃO escreva nada na planilha nesta releitura; é só leitura, o registro já foi feito. Se na releitura o registro não estiver como esperado, chame registrarFalhaOperacao com operacaoId ${opAtual.id} e um erro curto dizendo o que a planilha mostra, em vez de chamar salvarSnapshot.`,
+            mensagemReleitura: `A leitura anterior da planilha "${CONFIG.nomePlanilha}" ainda não confirmou este registro: ${opAtual.detalhe}. Releia a planilha agora, do zero, incluindo as abas Exames e Infusões. NÃO escreva nada na planilha nesta releitura; é só leitura, o registro já foi feito. Se na releitura o registro não estiver como esperado, chame registrarFalhaOperacao com operacaoId ${opAtual.id} e um erro curto dizendo o que a planilha mostra, em vez de chamar salvarSnapshot.`,
             erroConfirmacao: `Não consegui confirmar na planilha: ${opAtual.detalhe}. Toque em Atualizar e confira a planilha antes de repetir, para não lançar duas vezes.`,
           };
         }
@@ -1369,7 +1369,7 @@ export const Actions = {
         `Compra de ${quantidade} cp de ${args.medicamento} (${detalheCaixas})`,
         (operacaoId) =>
           [
-            `Registre uma compra de ${CONFIG.nomeQuemCuida} na planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Registre uma compra de ${CONFIG.nomeQuemCuida} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Movimentos!A1:G1000" e ache a primeira linha totalmente vazia (número N). NUNCA edite nem apague linhas existentes.`,
             `2. Escreva nessa linha, com spreadsheets values update, range "Movimentos!A{N}:G{N}", valueInputOption "RAW", values: [["${idMovimento}", "${data} ${hora}", "compra", "${args.medicamento}", ${totalCp}, "${CONFIG.nomeQuemCuida}", "compra registrada por ${CONFIG.nomeQuemCuida} no Space: ${detalheCaixas}"]]. A quantidade vai como NÚMERO no JSON (sem aspas): gravada como texto, a fórmula do Estoque ignora a compra na soma.`,
@@ -1408,7 +1408,7 @@ export const Actions = {
         `Corrigir saldo de ${args.medicamento} para ${novoTexto} cp (nova contagem)`,
         (operacaoId) =>
           [
-            `Corrija o saldo de ${args.medicamento} na planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). ${CONFIG.nomeQuemCuida} fez uma nova contagem e contou ${novoTexto} cp; o saldo tem que ficar exatamente nesse valor.`,
+            `Corrija o saldo de ${args.medicamento} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). ${CONFIG.nomeQuemCuida} fez uma nova contagem e contou ${novoTexto} cp; o saldo tem que ficar exatamente nesse valor.`,
             ``,
             `1. Leia "Estoque!A1:E100" agora e ache a linha de "${args.medicamento}": o saldo atual é a coluna B dessa linha (número, pode vir com vírgula decimal, ex.: "105,5" = 105.5). Se não achar o medicamento, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
             `2. Calcule a diferença: ${args.novoSaldoCp} menos o saldo atual lido no passo 1. É essa diferença (positiva se contou mais, negativa se contou menos) que entra em Movimentos, porque o saldo da aba Estoque é a soma das quantidades de Movimentos. Se a diferença for zero, não escreva nada e siga para o passo 4.`,
@@ -1447,7 +1447,7 @@ export const Actions = {
         `Encerrar receita de ${args.medicamento}${identificacao ? ` (${identificacao})` : ""}`,
         (operacaoId) =>
           [
-            `Encerre uma receita de ${args.medicamento}${identificacao ? ` (${identificacao})` : ""} na planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Encerre uma receita de ${args.medicamento}${identificacao ? ` (${identificacao})` : ""} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Receitas!A1:K100" e ache a linha (número R, contando o cabeçalho) do medicamento "${args.medicamento}"${args.dataEmissao ? ` com Data emissão "${args.dataEmissao}"` : ""}${args.medico ? ` e Médico "${args.medico}"` : ""} cujo Status não seja "encerrada". Pode haver outras receitas do mesmo medicamento: encerre só essa linha, não mexa nas outras. Se não houver linha assim (já encerrada), não mude nada e siga para o passo 4.`,
             `2. Atualize só a célula de Status dessa linha: spreadsheets values update, range "Receitas!F{R}", valueInputOption "RAW", values: [["encerrada"]]. Não altere nenhuma outra célula da aba Receitas.`,
@@ -1676,8 +1676,8 @@ export const Actions = {
           );
           return [
             manual
-              ? `Lance manualmente uma receita ${tipo} confirmada por ${CONFIG.nomeQuemCuida} (sem foto/arquivo) na planilha "${CONFIG.titulo}" (id ${PLANILHA_ID}). Use o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`
-              : `Lance uma receita ${tipo} confirmada por ${CONFIG.nomeQuemCuida}: salve o arquivo na subpasta "Receitas de ${CONFIG.nomeQuemToma}" do Google Drive (dentro da pasta do projeto) e atualize a planilha "${CONFIG.titulo}" (id ${PLANILHA_ID}). Use os conectores Google Drive e Google Sheets (/opt/hatch/bin/hatch_gws_cli drive ... / sheets ...).`,
+              ? `Lance manualmente uma receita ${tipo} confirmada por ${CONFIG.nomeQuemCuida} (sem foto/arquivo) na planilha "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}). Use o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`
+              : `Lance uma receita ${tipo} confirmada por ${CONFIG.nomeQuemCuida}: salve o arquivo na subpasta "Receitas de ${CONFIG.nomeQuemToma}" do Google Drive (dentro da pasta do projeto) e atualize a planilha "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}). Use os conectores Google Drive e Google Sheets (/opt/hatch/bin/hatch_gws_cli drive ... / sheets ...).`,
             ``,
             ...passos.map((passo, i) => `${i + 1}. ${passo}`),
             ``,
@@ -1722,7 +1722,7 @@ export const Actions = {
         `Cadastro SUS: ${detalhe}`,
         (operacaoId) =>
           [
-            `Atualize o cadastro SUS de ${args.medicamento} na planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Atualize o cadastro SUS de ${args.medicamento} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Medicações!A1:N100" e ache a linha (número R, contando o cabeçalho) do medicamento "${args.medicamento}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare. Se a célula K1 estiver vazia, escreva os cabeçalhos com spreadsheets values update, range "Medicações!K1:N1", valueInputOption "RAW", values: [["SUS", "Processo SUS (meses)", "Receita SUS", "Processo SUS vence em"]].`,
             `2. Escreva só as colunas K-N dessa linha: spreadsheets values update, range "Medicações!K{R}:N{R}", valueInputOption "RAW", values: [${valores}]. Não altere nenhuma outra célula da aba Medicações. Leia a linha de volta para confirmar.`,
@@ -1766,7 +1766,7 @@ export const Actions = {
         `Salvar o cadastro da infusão de ${args.medicamento} ${args.dose} (${args.local}, sessão de ${duracaoTexto}h, a cada ${args.intervaloSemanas} semanas)`,
         (operacaoId) =>
           [
-            `Atualize o cadastro da infusão na aba Infusões da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Atualize o cadastro da infusão na aba Infusões da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Infusões!A1:H50" e ache a linha (número R, contando o cabeçalho) do medicamento "${medicamentoAtual}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare sem criar linha nova.`,
             `2. Escreva só as colunas A-E dessa linha: spreadsheets values update, range "Infusões!A{R}:E{R}", valueInputOption "RAW", values: ${valores}. Não altere Última infusão, Próxima infusão nem Observação. Leia a linha de volta para confirmar. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
@@ -1806,7 +1806,7 @@ export const Actions = {
         `Atualizar a próxima infusão de ${medicamento} para ${proximaTexto}`,
         (operacaoId) =>
           [
-            `Atualize a próxima infusão na aba Infusões da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Atualize a próxima infusão na aba Infusões da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Infusões!A1:H50" e ache a linha (número R, contando o cabeçalho) do medicamento "${medicamento}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare sem criar linha nova.`,
             `2. Escreva só a célula de Próxima infusão dessa linha: spreadsheets values update, range "Infusões!G{R}", valueInputOption "RAW", values: [["${proximaTexto}"]]. Não altere nenhuma outra célula. Leia a célula de volta para confirmar que ficou "${proximaTexto}". Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
@@ -1895,7 +1895,7 @@ export const Actions = {
         .where(eq(schema.operacoes.id, args.operacaoId));
       const resultado = await ctx.agent.spawnTask(
         [
-          `Grave a próxima infusão achada na agenda de ${CONFIG.nomeQuemCuida} na aba Infusões da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+          `Grave a próxima infusão achada na agenda de ${CONFIG.nomeQuemCuida} na aba Infusões da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
           ``,
           `1. Leia "Infusões!A1:H50" e ache a linha (número R, contando o cabeçalho) do medicamento "${medicamento}". Se não achar, chame registrarFalhaOperacao com operacaoId ${args.operacaoId} e o erro, e pare sem criar linha nova.`,
           `2. Escreva só a célula de Próxima infusão dessa linha: spreadsheets values update, range "Infusões!G{R}", valueInputOption "RAW", values: [["${proximaTexto}"]]. Não altere nenhuma outra célula. Leia a célula de volta para confirmar que ficou "${proximaTexto}". Se algo falhar, chame registrarFalhaOperacao com operacaoId ${args.operacaoId} e o erro, e pare.`,
@@ -2073,7 +2073,7 @@ export const Actions = {
             `Releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}.`,
           );
           return [
-            `Cadastre uma requisição de exames na aba Exames da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID})${arquivo ? `, salvando antes o arquivo na subpasta "Exames de ${CONFIG.nomeQuemToma}" do Drive (id ${PASTA_EXAMES_ID})` : ""}. Use os conectores Google Sheets e Google Drive (/opt/hatch/bin/hatch_gws_cli sheets ... / drive ...). Se qualquer passo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e um erro curto em português, e pare sem gravar nada pela metade.`,
+            `Cadastre uma requisição de exames na aba Exames da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID})${arquivo ? `, salvando antes o arquivo na subpasta "Exames de ${CONFIG.nomeQuemToma}" do Drive (id ${PASTA_EXAMES_ID})` : ""}. Use os conectores Google Sheets e Google Drive (/opt/hatch/bin/hatch_gws_cli sheets ... / drive ...). Se qualquer passo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e um erro curto em português, e pare sem gravar nada pela metade.`,
             ``,
             ...passos.map((passo, i) => `${i + 1}. ${passo}`),
             ``,
@@ -2142,7 +2142,7 @@ export const Actions = {
         `Editar requisição de exames de ${args.medico} (solicitada em ${isoParaBR(args.dataSolicitacao)})`,
         (operacaoId) =>
           [
-            `Edite uma requisição de exames na aba Exames da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Edite uma requisição de exames na aba Exames da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Exames!A1:N200" e ache a linha (número R, contando o cabeçalho) com ID "${args.id}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare. Anote os valores atuais de Status (coluna I), Data realização (J), Requisição (L) e Resultado (M) dessa linha.`,
             `2. Reescreva essa linha com spreadsheets values update, range "Exames!A{R}:N{R}", valueInputOption "RAW", values: ${linha} — substituindo cada "<... atual da linha>" pelo valor atual anotado no passo 1, para não apagar status nem links do Drive. Não altere nenhuma outra linha. Leia a linha de volta para confirmar. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
@@ -2193,7 +2193,7 @@ export const Actions = {
         `Marcar como realizados os exames de ${exame.medico} (feitos em ${isoParaBR(args.dataRealizacao)}${args.laboratorio ? `, ${args.laboratorio}` : ""})`,
         (operacaoId) =>
           [
-            `Marque uma requisição de exames como realizada na aba Exames da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Marque uma requisição de exames como realizada na aba Exames da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Exames!A1:N200" e ache a linha (número R, contando o cabeçalho) com ID "${args.id}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
             `2. Escreva só as colunas I-K dessa linha (Status, Data realização, Laboratório): spreadsheets values update, range "Exames!I{R}:K{R}", valueInputOption "RAW", values: ${valores}. Não altere nenhuma outra célula. Leia a linha de volta para confirmar. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
@@ -2236,7 +2236,7 @@ export const Actions = {
         detalhe,
         (operacaoId) =>
           [
-            `${args.status === "cancelado" ? "Cancele" : "Reabra como pendente"} uma requisição de exames na aba Exames da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `${args.status === "cancelado" ? "Cancele" : "Reabra como pendente"} uma requisição de exames na aba Exames da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Exames!A1:N200" e ache a linha (número R, contando o cabeçalho) com ID "${args.id}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
             args.status === "cancelado"
@@ -2273,7 +2273,7 @@ export const Actions = {
         `Excluir o cadastro da requisição de exames de ${exame.medico}`,
         (operacaoId) =>
           [
-            `Exclua uma requisição de exames da aba Exames da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). Arquivos no Drive NÃO são apagados.`,
+            `Exclua uma requisição de exames da aba Exames da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). Arquivos no Drive NÃO são apagados.`,
             ``,
             `1. Leia "Exames!A1:N200" e ache a linha (número R, contando o cabeçalho) com ID "${args.id}". Se não houver linha com esse ID, ela já foi excluída: siga para o passo 3 sem apagar nada.`,
             `2. Remova a linha inteira da aba (não deixe linha em branco no lugar): pegue o sheetId da aba Exames com spreadsheets get e use spreadsheets batchUpdate com um pedido deleteDimension (dimension "ROWS", startIndex R-1, endIndex R) nesse sheetId. Confira antes que a linha R é mesmo a do ID "${args.id}"; não apague nenhuma outra linha. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
@@ -2323,7 +2323,7 @@ export const Actions = {
         `Salvar ${args.campo === "requisicao" ? "a requisição" : "o resultado"} dos exames de ${exame.medico} na pasta Exames de ${CONFIG.nomeQuemToma} no Drive${marcaRealizado && args.dataRealizacao ? ` e marcar como realizados em ${isoParaBR(args.dataRealizacao)}` : ""}`,
         (operacaoId) => {
           const passos: string[] = [
-            `Leia "Exames!A1:N200" na planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) e confirme que existe a linha com ID "${args.id}". Se não existir, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare sem subir o arquivo.`,
+            `Leia "Exames!A1:N200" na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) e confirme que existe a linha com ID "${args.id}". Se não existir, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare sem subir o arquivo.`,
             ...passosUploadArquivoExame(ctx, {
               campo: args.campo,
               blobKey: arquivo.blobKey,
@@ -2388,7 +2388,7 @@ export const Actions = {
         .where(eq(schema.operacoes.id, args.operacaoId));
       const resultado = await ctx.agent.spawnTask(
         [
-          `Grave o link do arquivo de exame já salvo no Drive na aba Exames da planilha Google "${CONFIG.titulo}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+          `Grave o link do arquivo de exame já salvo no Drive na aba Exames da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
           ``,
           `1. Leia "Exames!A1:N200" e ache a linha (número R, contando o cabeçalho) com ID "${exameId}". Se não achar, chame registrarFalhaOperacao com operacaoId ${args.operacaoId} e o erro, e pare.`,
           `2. Escreva só a célula ${colunaLink}{R}: spreadsheets values update, range "Exames!${colunaLink}{R}", valueInputOption "RAW", values: ${JSON.stringify([[args.link]])}. Não altere nenhuma outra célula. Leia a linha de volta para confirmar. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${args.operacaoId} e o erro, e pare.`,

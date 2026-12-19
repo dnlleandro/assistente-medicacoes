@@ -148,3 +148,9 @@ Papel é parâmetro único de configuração do mesmo código-fonte, nunca
 duas telas. Fica registrado na Config e aparece na verificação de
 atualização. Reinstalar usando planilha existente preserva dados,
 escolhas e dono das rotinas; só a tela e o papel são refeitos.
+
+A instalação pede o nome de quem cuida e o nome de quem toma; nenhum
+nome é fixo no código. O Space se chama só "Medicações". Acima dos
+menus não aparece título. A linha de papéis fica "Quem cuida: <nome>
+· Quem toma: <nome>", com destaque em negrito para o papel de quem
+está usando aquela tela.
