@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
-import { PdfViewer } from "@hatch/space-sdk/pdf";
 import { createRoot } from "react-dom/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import { api, type ApiResponse } from "./api";
@@ -359,7 +358,10 @@ function abaGuardada(): { aba: Aba; scrollY: number; restaurada: boolean } {
         return {
           aba: salvo.aba as Aba,
           scrollY: salvo.scrollY ?? 0,
-          restaurada: salvo.aba !== "hoje",
+          // Restaurar também na Hoje: um recarregamento da tela (o
+          // aparelho descarta a página em segundo plano) não pode
+          // jogar quem usa de volta ao topo.
+          restaurada: true,
         };
       }
     }
@@ -397,9 +399,19 @@ export function App() {
       pendente = window.setTimeout(() => guardarAba(aba), 200);
     };
     window.addEventListener("scroll", aoRolar, { passive: true });
+    // Guardar também ao sair/esconder a tela: é nesse momento que o
+    // aparelho pode descartar a página e recarregá-la ao voltar.
+    const aoEsconder = () => {
+      if (document.visibilityState === "hidden") guardarAba(aba);
+    };
+    const aoSair = () => guardarAba(aba);
+    document.addEventListener("visibilitychange", aoEsconder);
+    window.addEventListener("pagehide", aoSair);
     const relogio = window.setInterval(() => guardarAba(aba), 60 * 1000);
     return () => {
       window.removeEventListener("scroll", aoRolar);
+      document.removeEventListener("visibilitychange", aoEsconder);
+      window.removeEventListener("pagehide", aoSair);
       window.clearInterval(relogio);
       window.clearTimeout(pendente);
     };
@@ -438,13 +450,15 @@ export function App() {
   const consulta = useQuery({
     queryKey: ["dados"],
     queryFn: () => api.obterDados({}),
-    // Só acompanha de perto enquanto uma atualização pedida por quem cuida
-    // (botão Atualizar ou registro de compra/receita) está em andamento.
-    refetchInterval: (q) => {
-      const d = q.state.data;
-      const pendente = d?.operacoes.some((op) => op.status === "pendente");
-      return aguardando || d?.status.running || pendente ? 8000 : false;
-    },
+    // A tela aberta nunca busca dados sozinha: sem consulta periódica,
+    // sem buscar ao voltar o foco ou a conexão. Só acompanha de perto
+    // enquanto uma atualização pedida nesta tela (botão Atualizar ou
+    // registro de compra/receita/exame) está em andamento — a rotina
+    // de segundo plano (retrato a cada 4 horas, baixa da noite) não
+    // pode fazer a tela trocar debaixo de quem está usando.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: () => (aguardando ? 8000 : false),
   });
 
   useEffect(() => {
@@ -453,9 +467,17 @@ export function App() {
     const pendente = d.operacoes.some((op) => op.status === "pendente");
     if (exibido === null) {
       setExibido(d);
-      // Se já havia algo em andamento ao abrir, acompanha até terminar
-      // para a tela não ficar presa em "Atualizando…"/"Registrando…".
-      if (d.status.running || pendente) setAguardando(true);
+      // Ao abrir, só acompanha até terminar se houver um registro
+      // pendente desta tela ou ainda nenhum dado para mostrar. Uma
+      // leitura de segundo plano em andamento (rotina das 4 horas)
+      // NÃO arma o acompanhamento: era isso que fazia a tela trocar
+      // sozinha, volta e meia, logo depois de abrir. O retrato novo
+      // fica guardado e entra no próximo toque em Atualizar.
+      if (pendente || !d.dados) {
+        aguardandoBase.current = assinatura(d);
+        aguardandoDesde.current = Date.now();
+        setAguardando(true);
+      }
       return;
     }
     // Operação pendente só nasce de um registro nesta tela.
@@ -481,13 +503,35 @@ export function App() {
     }
   }, [consulta.data, exibido, aguardando]);
 
-  // Depois de um recarregamento, volta à posição onde quem cuida estava.
+  // Depois de um recarregamento, volta à posição onde quem usa estava
+  // (qualquer aba, inclusive a Hoje). Tenta por até ~1s porque a
+  // altura da página ainda cresce enquanto os cartões entram; para
+  // na hora se a pessoa tocar/rolar.
   useEffect(() => {
     if (!exibido?.dados || !inicial.restaurada || scrollRestaurado.current) return;
     scrollRestaurado.current = true;
-    if (inicial.scrollY > 0) {
-      requestAnimationFrame(() => window.scrollTo(0, inicial.scrollY));
-    }
+    if (inicial.scrollY <= 0) return;
+    let tentativas = 0;
+    let cancelado = false;
+    const cancelar = () => {
+      cancelado = true;
+    };
+    window.addEventListener("touchstart", cancelar, { passive: true, once: true });
+    window.addEventListener("wheel", cancelar, { passive: true, once: true });
+    const tentar = () => {
+      if (cancelado) return;
+      window.scrollTo(0, inicial.scrollY);
+      tentativas += 1;
+      if (Math.abs(window.scrollY - inicial.scrollY) > 4 && tentativas < 10) {
+        window.setTimeout(tentar, 100);
+      }
+    };
+    requestAnimationFrame(tentar);
+    return () => {
+      cancelado = true;
+      window.removeEventListener("touchstart", cancelar);
+      window.removeEventListener("wheel", cancelar);
+    };
   }, [exibido, inicial]);
 
   const acompanharOperacao = () => {
@@ -510,6 +554,8 @@ export function App() {
   const atualizacaoAssistente = useQuery({
     queryKey: ["atualizacao-assistente"],
     queryFn: () => api.estadoAtualizacaoAssistente({}),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     // Consulta enquanto houver andamento, mesmo sem progresso: é essa
     // leitura que aciona o vigia no servidor para retomar ou encerrar
     // a execução — nunca "em andamento" sem ninguém rodando.
@@ -613,7 +659,7 @@ export function App() {
           <BotaoVersiculo />
           <div className="flex items-center gap-3 text-sm text-[var(--dim)]">
             <span>
-              {status?.running
+              {aguardando && status?.running
                 ? "Atualizando da planilha…"
                 : atualizadoAs
                   ? `atualizado às ${atualizadoAs}`
@@ -622,7 +668,7 @@ export function App() {
             <button
               type="button"
               onClick={() => atualizar.mutate(true)}
-              disabled={atualizar.isPending || status?.running}
+              disabled={atualizar.isPending}
               className="rounded-full bg-[var(--accent)] px-3 py-1 font-semibold text-[var(--on-accent)] disabled:opacity-50"
             >
               Atualizar
@@ -709,7 +755,7 @@ export function App() {
             <button
               type="button"
               onClick={() => atualizar.mutate(true)}
-              disabled={atualizar.isPending || status?.running}
+              disabled={atualizar.isPending}
               className="mt-4 rounded-full bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50"
             >
               Tentar de novo
@@ -2141,10 +2187,13 @@ async function imagemParaJpeg(
 // até 4 páginas como imagem no aparelho, com o visualizador de PDF do SDK
 // montado fora da tela, para a leitura preencher os campos. Se não der,
 // marca leituraFalhou e os campos são preenchidos à mão — o PDF original
-// segue anexado do mesmo jeito.
+// segue anexado do mesmo jeito. O visualizador entra por importação
+// dinâmica: o leitor de PDF só inicializa quando um PDF é enviado,
+// não na abertura da tela.
 async function capturarPaginasPdf(
   arquivo: File,
 ): Promise<{ blob: Blob; dataBase64: string }[]> {
+  const { PdfViewer } = await import("@hatch/space-sdk/pdf");
   const url = URL.createObjectURL(arquivo);
   const recipiente = document.createElement("div");
   recipiente.style.cssText =
@@ -4874,6 +4923,8 @@ function AtualizacaoAssistente() {
   const consulta = useQuery({
     queryKey: ["atualizacao-assistente"],
     queryFn: () => api.estadoAtualizacaoAssistente({}),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     // Consulta enquanto houver andamento, mesmo sem progresso: é essa
     // leitura que aciona o vigia no servidor para retomar ou encerrar
     // a execução — nunca "em andamento" sem ninguém rodando.

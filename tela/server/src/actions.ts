@@ -9,6 +9,14 @@
 // fonte. As escritas (compra, receita, exame, infusão) vão pelo agente,
 // que escreve na planilha e depois relê chamando salvarSnapshot — a
 // operação só conta como concluída quando a releitura confirma.
+//
+// Tela aberta não se atualiza sozinha (regra de quem cuida): nenhuma
+// ação daqui avisa as telas abertas para buscarem dados (nada de
+// ctx.invalidateQueries). A rotina de segundo plano (retrato a cada
+// 4 horas, baixa da noite) guarda o retrato novo sem tocar na tela;
+// dado novo só entra no toque em Atualizar ou depois de um registro
+// feito na própria tela, que acompanha o andamento por consulta
+// local. Era esse aviso que fazia a tela "dar refresh" volta e meia.
 
 import {
 defineAction,
@@ -514,10 +522,8 @@ async function criarOperacao(
       .update(schema.operacoes)
       .set({ status: "erro", erro: resultado.error, completedAt: new Date() })
       .where(eq(schema.operacoes.id, op.id));
-    ctx.invalidateQueries();
     throw new Error("Não consegui iniciar o registro na planilha. Tente de novo.");
   }
-  ctx.invalidateQueries();
   return { operacaoId: op.id };
 }
 
@@ -762,7 +768,6 @@ async function gravarEstadoAtualizacao(
       target: schema.atualizacaoAssistente.id,
       set: { ...campos, atualizadoEm: new Date() },
     });
-  ctx.invalidateQueries();
   return lerEstadoAtualizacao(ctx);
 }
 
@@ -1120,7 +1125,6 @@ export const Actions = {
     response: z.object({ status: refreshStatusSchema }),
     async handler(ctx, args) {
       const status = await iniciarAtualizacao(ctx, args.forcar);
-      ctx.invalidateQueries();
       return { status };
     },
   }),
@@ -1310,7 +1314,6 @@ export const Actions = {
         // novo completo.
         await marcarConcluida(opAtual.id);
       }
-      ctx.invalidateQueries();
       return { ok: true };
     },
   }),
@@ -1859,10 +1862,8 @@ export const Actions = {
           .update(schema.operacoes)
           .set({ status: "erro", erro: resultado.error, completedAt: new Date() })
           .where(eq(schema.operacoes.id, op.id));
-        ctx.invalidateQueries();
         throw new Error("Não consegui iniciar a consulta à agenda. Tente de novo.");
       }
-      ctx.invalidateQueries();
       return { operacaoId: op.id };
     },
   }),
@@ -1914,10 +1915,8 @@ export const Actions = {
             completedAt: new Date(),
           })
           .where(eq(schema.operacoes.id, args.operacaoId));
-        ctx.invalidateQueries();
         throw new Error("Não consegui gravar a próxima infusão na planilha.");
       }
-      ctx.invalidateQueries();
       return { ok: true };
     },
   }),
@@ -2414,10 +2413,8 @@ export const Actions = {
             completedAt: new Date(),
           })
           .where(eq(schema.operacoes.id, args.operacaoId));
-        ctx.invalidateQueries();
         throw new Error("Não consegui gravar o link do arquivo na planilha.");
       }
-      ctx.invalidateQueries();
       return { ok: true };
     },
   }),
@@ -2457,7 +2454,6 @@ export const Actions = {
         .update(schema.operacoes)
         .set({ status: "erro", erro: args.erro, completedAt: new Date() })
         .where(eq(schema.operacoes.id, args.operacaoId));
-      ctx.invalidateQueries();
       return { ok: true };
     },
   }),

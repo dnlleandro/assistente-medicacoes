@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2 — 19/12/2026
+
+- Tela aberta nunca se atualiza sozinha: dado novo só no Atualizar
+  ou após registro nela; aba e rolagem restauradas ao reabrir.
+  Código de conferência do fonte: 7b1eb5f1.
+
 ## 1.3.1 — 19/12/2026
 
 - Space chamado só "Medicações"; instalação pede os nomes de quem
