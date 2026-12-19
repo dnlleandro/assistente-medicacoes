@@ -135,3 +135,22 @@ As duas telas são a mesma; divergência é defeito:
   reler; status começa pendente.
 - O mesmo padrão vale para cadastrar receita: seção expansível na aba,
   nunca popup, com foto/arquivo e conferência antes de salvar.
+
+## Atualização 1.2.0: ícone, sem girassol, menus em barra, Hoje enxuta
+
+- O ícone do Space é um comprimido 💊, o mesmo nos dois lados.
+- Girassol não aparece mais na tela: nem título, nem rodapé, nem imagem
+  da Lista. A pessoa já usa girassol como avatar; repetir cansa.
+- Menus em barra branca única, cantos pouco arredondados: as cinco
+  opções dividem a barra em regiões iguais e a região inteira da opção
+  selecionada fica pintada de rosa claro. Nada de pílulas soltas muito
+  arredondadas.
+- Na aba Hoje, a lista de medicamentos de cada bloco mostra só os
+  nomes, sem dose nem mg, igual nos dois lados.
+- Sem a linha de quantos blocos tem o dia e sem "próximo semanal" no
+  cartão principal; o semanal aparece depois dos avisos.
+- Blocos que já passaram do horário, ou que a pessoa já confirmou,
+  vão recolhidos para o fim da lista, depois dos próximos, separados
+  por uma linha. Exemplo: 20:00 próximo e sua lista, 21:00 e sua
+  lista, linha divisória, 07:00, 08:00 e 14:00 recolhidos.
+- As telas dos dois lados são a mesma tela; divergência é defeito.

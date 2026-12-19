@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 — 19/12/2026
+
+- Ícone de comprimido nos dois lados e girassol fora da tela.
+- Menus em barra branca única, região selecionada pintada.
+- Hoje só com nomes dos medicamentos, sem contagem de blocos nem
+  próximo semanal no cartão; blocos passados ou confirmados recolhidos
+  no fim da lista.
+
 ## 1.1.3 — 19/12/2026
 
 - Estado da atualização sobrevive a fechar e reabrir a tela;
