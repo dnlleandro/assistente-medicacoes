@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3 — 19/12/2026
+
+- Correção do botão de atualização: tocar sempre verifica de novo no
+  repositório, mostra andamento e resultado; botão que só exibe a
+  versão instalada é defeito.
+
 ## 1.0.2 — 19/12/2026
 
 - Botão "Verificar atualização do assistente" funciona de verdade:

@@ -75,3 +75,20 @@ sem a pessoa precisar colar mensagem nenhuma:
    nunca fingir que verificou.
 6. Colar a mensagem de atualização na conversa é só o caminho reserva,
    para quando o botão não existir ou falhar.
+
+## Correção 1.0.3: botão que só mostra a versão está quebrado
+
+No teste real de 19/12/2026 o botão exibiu a versão instalada e tocar
+de novo não fez nada. Isso é defeito, não comportamento aceitável:
+
+- Tocar no botão sempre dispara uma verificação nova, mesmo que já tenha
+  verificado antes. Sem cache de verificação entre toques.
+- A verificação busca a versão publicada direto no repositório, por
+  exemplo o `skill.yaml` bruto da branch principal, sem depender de
+  retrato guardado da tela.
+- Ao tocar, a tela mostra estado de verificação em andamento e depois o
+  resultado: versão nova com resumo e botões, já está na mais recente,
+  ou a falha com opção de tentar de novo. Toque sem resposta visível é
+  proibido.
+- Mostrar só a versão instalada, sem comparar, não conta como
+  verificar atualização.
