@@ -92,3 +92,19 @@ de novo não fez nada. Isso é defeito, não comportamento aceitável:
   proibido.
 - Mostrar só a versão instalada, sem comparar, não conta como
   verificar atualização.
+
+## Correção 1.1.1: pedido de atualização precisa de executor
+
+No teste real de 19/12/2026 o botão registrou "atualização pedida" e
+nada aconteceu, nem tocando de novo. Pedido sem executor é defeito:
+
+- Tocar em atualizar executa a atualização na hora, pela ação mediada
+  pelo assistente. Registrar um pedido pendente e esperar não basta.
+- Se a execução for assíncrona, a tela mostra andamento real e o
+  resultado quando terminar, sem a pessoa precisar tocar de novo.
+- Tocar de novo com uma atualização em andamento não cria pedido
+  duplicado: mostra o andamento da que já está rodando.
+- Se a execução não começar, a tela diz isso com clareza e orienta a
+  pedir na conversa, em vez de prometer que "quando terminar" mostra.
+- A atualização só é considerada feita quando a tela relê e mostra a
+  versão nova no rodapé, com as mudanças visíveis.

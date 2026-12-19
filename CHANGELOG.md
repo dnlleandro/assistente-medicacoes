@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 — 19/12/2026
+
+- Correção: atualizar executa na hora, com andamento e resultado na
+  tela; pedido pendente sem executor e toque duplicado são defeito.
+
 ## 1.1.0 — 19/12/2026
 
 - Imagem da Lista compartilhada igual à apresentação da aba Lista.
