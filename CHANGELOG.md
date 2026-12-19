@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.5 — 19/12/2026
+
+- ⓘ de Medicamentos SUS recolhido junto da seção, sem linha vazia.
+  Código de conferência: ba29e696.
+
 ## 1.3.4 — 19/12/2026
 
 - Textos explicativos atrás de ⓘ com popup ao tocar, incluindo

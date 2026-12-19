@@ -3199,32 +3199,36 @@ function CadastroSus({
 
   return (
     <section className="rounded-[var(--radius)] bg-white p-5">
-      <button
-        type="button"
-        aria-expanded={expandido}
-        onClick={() => setExpandido((v) => !v)}
-        className="flex w-full items-center justify-between gap-3 text-left"
-      >
-        <span className="text-lg font-bold">🏥 Medicamentos SUS</span>
-        <span
-          aria-hidden="true"
-          className="text-xl font-bold text-[var(--accent-strong)]"
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={expandido}
+          onClick={() => setExpandido((v) => !v)}
+          className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
         >
-          {expandido ? "▾" : "▸"}
-        </span>
-      </button>
-      <div className="mt-1 flex justify-end">
-        <BotaoInfo titulo="Medicamentos SUS">
-          <p>
-            Para Medicamento SUS (retirar no SUS), informe de quantos meses é o
-            processo (padrão 6) e se a receita é mensal — uma receita nova todo mês —
-            ou semestral — uma receita vale o processo inteiro.
-          </p>
-          <p>
-            Na receita semestral, o aviso de renovação aparece no mês em que o
-            processo vence, para levar a nova receita no mês seguinte.
-          </p>
-        </BotaoInfo>
+          <span className="text-lg font-bold">🏥 Medicamentos SUS</span>
+          <span
+            aria-hidden="true"
+            className="text-xl font-bold text-[var(--accent-strong)]"
+          >
+            {expandido ? "▾" : "▸"}
+          </span>
+        </button>
+        {/* O ⓘ fica recolhido junto com a seção: só aparece ao expandir,
+            na mesma linha do título — sem linha vazia quando recolhido. */}
+        {expandido && (
+          <BotaoInfo titulo="Medicamentos SUS">
+            <p>
+              Para Medicamento SUS (retirar no SUS), informe de quantos meses é o
+              processo (padrão 6) e se a receita é mensal — uma receita nova todo mês —
+              ou semestral — uma receita vale o processo inteiro.
+            </p>
+            <p>
+              Na receita semestral, o aviso de renovação aparece no mês em que o
+              processo vence, para levar a nova receita no mês seguinte.
+            </p>
+          </BotaoInfo>
+        )}
       </div>
       {/* O resumo do processo dos Medicamentos SUS fica recolhido junto
           com o restante das informações, só aparece ao expandir. */}
