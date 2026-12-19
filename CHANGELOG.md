@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.5 — 19/12/2026
+
+- PDF de receita ou exame é lido e preenche os campos para
+  conferência, igual à foto; o arquivo guardado é o PDF original.
+
 ## 1.2.4 — 19/12/2026
 
 - Regras de avisos determinísticas e iguais nos dois lados, com

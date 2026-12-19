@@ -57,8 +57,14 @@ botão ou aba. Selos em rosa claro com texto escuro.
 - Botão de cadastrar sempre visível na aba, nos dois lados.
 - Cadastro em seção expansível na própria aba, nunca popup.
 - Tipo impressa ou digital sem pré-seleção; foto/arquivo só depois de
-  escolher o tipo; leitura conferida pela pessoa antes de salvar;
-  arquivo no Drive com visualizar e baixar.
+  escolher o tipo; arquivo no Drive com visualizar e baixar.
+- Foto e PDF são lidos e preenchem os campos para conferência antes
+  de salvar: na receita, medicamento, emissão, validade e médico; no
+  exame, médico, data, lista e preparo. PDF tem as páginas renderizadas
+  no aparelho para leitura, e o arquivo guardado é o PDF original, com
+  prévia da primeira página. PDF que não abre avisa e mantém o
+  preenchimento manual com o arquivo anexado. Aceitar só foto e cair
+  no manual sem avisar é defeito.
 - Exame: médico, data da solicitação, lista, preparo, validade padrão
   30 dias ajustável, status pendente até realizado/cancelado, resultado
   em PDF anexável.
