@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.3.1
+# Código-fonte de referência da tela — skill 2.4.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -175,11 +175,42 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     recarregar a página também pede confirmação quando o aparelho
     permite esse aviso. Desmarcar de volta ao estado da planilha não
     conta como alteração pendente.
+  - Retenção de registros (2.4.0): na manutenção das Configurações
+    (só quem cuida; quem toma não vê e o servidor recusa), seção
+    "Retenção de registros" com interruptor e dias para manter de
+    cada tabela que cresce — Separações (padrão 7 dias),
+    Confirmações (padrão 90 dias) e Movimentos (padrão 1 dia: só
+    hoje, exclui o dia anterior; escolher 7 mantém a última semana;
+    outro valor também pode). Edição local com botão "Salvar e
+    aplicar retenção": grava sim/não e os dias nas chaves
+    "retenção separações ativa/dias", "retenção confirmações
+    ativa/dias" e "retenção movimentos ativa/dias" da Config (a
+    leitura tolera grafia um pouco diferente da chave semeada) e já
+    aplica a limpeza das tabelas ligadas, só concluindo com a
+    releitura confirmando chaves e limites. "Manter N dias" conta
+    hoje: sai o registro anterior a hoje-(N-1). Depois, a limpeza
+    roda nas gravações que já existem: salvar separações limpa
+    Separações, confirmar dose limpa Confirmações e cada gravação em
+    Movimentos (compra, correção de saldo, receita encerrada/
+    lançada, cadastro SUS) limpa Movimentos. Nos Movimentos, que são
+    o livro do estoque (saldo = soma das quantidades), antes de
+    apagar o que passou do prazo a soma antiga de cada medicamento
+    vira uma linha "saldo de abertura" datada do primeiro dia
+    guardado, e a operação só conclui com a releitura conferindo
+    nenhum registro anterior ao limite e os saldos iguais aos de
+    antes da limpeza (tolerância só para a baixa de consumo; saldo
+    acima do esperado reprova). Apagar é definitivo; backup da
+    planilha é feito fora da tela, antes de ligar a retenção. A
+    rotina da baixa diária, que escreve em Movimentos fora da tela,
+    segue a mesma retenção: depois da baixa, consolida e limpa
+    igual. Pré-requisito na planilha: as seis chaves de retenção na
+    Config (semeadas uma vez, com backup, fora da tela; sem elas,
+    valem os padrões acima).
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `ca288a73`
+## Código de conferência do fonte: `20e9bbf3`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

@@ -77,6 +77,54 @@ const CHAVE_PAUSA_LEMBRETES = "lembretes pausados por quem toma";
 // frente). O nome não muda na edição: Estoque, Receitas, Movimentos e
 // Infusões referenciam a medicação pelo nome.
 const CHAVE_PROXIMO_ID_MEDICACAO = "próximo ID de medicação";
+// Retenção de registros (2.4.0, seção "Retenção de registros" na
+// manutenção das Configurações, só quem cuida): as tabelas que crescem
+// sem parar — Separações, Confirmações e Movimentos — têm, cada uma,
+// um interruptor e um número de dias para manter, gravados na Config
+// nas chaves abaixo ("sim"/"não" e número de dias). Chave ausente vale
+// o padrão combinado: Separações manter 7 dias, Confirmações manter
+// 90 dias e Movimentos manter 1 dia (só hoje — exclui o dia anterior;
+// quem quiser a última semana escolhe 7). "Manter N dias" conta hoje:
+// sai o registro com data anterior a hoje-(N-1). A limpeza roda nas
+// gravações que já existem (salvar separações, confirmar dose e cada
+// gravação em Movimentos) e também ao salvar a retenção nas
+// Configurações ("Salvar e aplicar" aplica na hora). Movimentos é o
+// livro do estoque (saldo = soma das quantidades): antes de apagar o
+// que passou do prazo, a soma antiga de cada medicamento vira uma
+// linha "saldo de abertura" na data do limite, e a operação só conclui
+// com a releitura conferindo os saldos iguais aos de antes da limpeza
+// — apagar sem consolidar quebraria o saldo. Backup da planilha não é
+// da tela: é migração/cópia feita fora, antes de ligar a retenção.
+type TabelaRetencao = "separacoes" | "confirmacoes" | "movimentos";
+interface RetencaoTabela {
+  ativa: boolean;
+  dias: number;
+}
+const RETENCAO_PADRAO: Record<TabelaRetencao, RetencaoTabela> = {
+  separacoes: { ativa: true, dias: 7 },
+  confirmacoes: { ativa: true, dias: 90 },
+  movimentos: { ativa: true, dias: 1 },
+};
+const CHAVES_RETENCAO: Record<
+  TabelaRetencao,
+  { ativa: string; dias: string; token: string }
+> = {
+  separacoes: {
+    ativa: "retenção separações ativa",
+    dias: "retenção separações dias",
+    token: "separac",
+  },
+  confirmacoes: {
+    ativa: "retenção confirmações ativa",
+    dias: "retenção confirmações dias",
+    token: "confirmac",
+  },
+  movimentos: {
+    ativa: "retenção movimentos ativa",
+    dias: "retenção movimentos dias",
+    token: "movimento",
+  },
+};
 const FUSO = CONFIG.fuso;
 const STALE_MS = 60 * 60 * 1000;
 
@@ -207,8 +255,9 @@ const infusaoPlanilhaSchema = z.object({
 // dia — Data (dd/mm/aaaa), Medicamento, Separado (sim), Quem separou,
 // Atualizado em. É o registro das caixinhas que quem cuida separa na
 // tela Separar medicamentos: desmarcar apaga a linha, e cada gravação
-// apaga também os registros com data anterior a 7 dias atrás (só os
-// últimos 7 dias ficam guardados). Os dois lados leem esta aba: a tela
+// apaga também os registros fora do prazo da retenção configurada nas
+// Configurações (2.4.0; padrão: manter 7 dias). Os dois lados leem
+// esta aba: a tela
 // Hoje mostra até que dia há remédio separado e avisa quando amanhã
 // ainda não está separado.
 const separacaoSchema = z.object({
@@ -217,6 +266,21 @@ const separacaoSchema = z.object({
   separado: texto,
   quemSeparou: texto,
   atualizadoEm: texto,
+});
+
+// Aba Movimentos: ID, Data/hora, Tipo, Medicamento, Quantidade (cp),
+// Autor, Observação. As linhas só vêm no retrato quando a operação
+// precisa conferir a retenção (2.4.0: nenhum registro anterior ao
+// limite e saldos iguais depois da consolidação); na leitura comum só
+// o total (movimentosTotal) é trazido, para não pesar cada retrato.
+const movimentoSchema = z.object({
+  id: texto,
+  dataHora: texto,
+  tipo: texto,
+  medicamento: texto,
+  quantidade: texto,
+  autor: texto,
+  observacao: z.string().max(1000).default(""),
 });
 
 const snapshotSchema = z.object({
@@ -228,9 +292,10 @@ const snapshotSchema = z.object({
     .max(100)
     .default([]),
   confirmacoes: z.array(confirmacaoSchema).max(500).default([]),
-  // Total de linhas lidas em Movimentos (com cabeçalho). Movimentos é
-  // append-only, então uma leitura com menos linhas que a guardada é
-  // desatualizada e não pode sobrescrever o retrato atual.
+  // Total de linhas lidas em Movimentos (com cabeçalho). Sem retenção,
+  // uma leitura com menos linhas que a guardada é desatualizada e não
+  // pode sobrescrever o retrato atual; com a retenção de Movimentos
+  // ativa (2.4.0) a aba encolhe de propósito e menos linhas é normal.
   movimentosTotal: z.number().int().nonnegative().max(100000).default(0),
   // Abas Exames/Infusões da v3.0. Opcionais (sem padrão) para distinguir
   // "leitura antiga, sem essas abas" de "aba vazia": sem os campos, o
@@ -241,6 +306,10 @@ const snapshotSchema = z.object({
   // retrato antigo, sem a aba, mantém as separações já lidas e a
   // abertura relê a planilha para buscá-las.
   separacoes: z.array(separacaoSchema).max(2000).optional(),
+  // Linhas de Movimentos (2.4.0), só nas leituras que conferem a
+  // retenção; leitura comum omite o campo e o retrato guardado não
+  // mantém linhas velhas (elas só servem para essa conferência).
+  movimentos: z.array(movimentoSchema).max(2000).optional(),
 });
 
 type Snapshot = z.infer<typeof snapshotSchema>;
@@ -430,7 +499,180 @@ function numeroPt(valor: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function instrucoesLeitura(): string {
+// Chave da Config comparável: sem acento, minúscula, espaços simples —
+// a retenção reconhece a chave mesmo se ela foi semeada na planilha com
+// grafia um pouco diferente da canônica (ex.: sem acento).
+function normalizarChaveConfig(chave: string): string {
+  return chave
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+// Retenção vigente a partir das chaves da Config do retrato; chave
+// ausente ou valor ilegível vale o padrão combinado (2.4.0).
+function retencaoDaConfig(
+  config: { chave: string; valor: string }[],
+): Record<TabelaRetencao, RetencaoTabela> {
+  const resultado: Record<TabelaRetencao, RetencaoTabela> = {
+    separacoes: { ...RETENCAO_PADRAO.separacoes },
+    confirmacoes: { ...RETENCAO_PADRAO.confirmacoes },
+    movimentos: { ...RETENCAO_PADRAO.movimentos },
+  };
+  const tabelas: TabelaRetencao[] = [
+    "separacoes",
+    "confirmacoes",
+    "movimentos",
+  ];
+  for (const tabela of tabelas) {
+    const chaves = CHAVES_RETENCAO[tabela];
+    const achar = (canonica: string, campo: "ativa" | "dias") =>
+      config.find(
+        (c) => normalizarChaveConfig(c.chave) === normalizarChaveConfig(canonica),
+      ) ??
+      config.find((c) => {
+        const chave = normalizarChaveConfig(c.chave);
+        return (
+          chave.includes("retencao") &&
+          chave.includes(chaves.token) &&
+          (campo === "ativa"
+            ? chave.includes("ativa") || chave.includes("ativo")
+            : chave.includes("dia"))
+        );
+      });
+    const linhaAtiva = achar(chaves.ativa, "ativa");
+    if (linhaAtiva && linhaAtiva.valor.trim() !== "") {
+      resultado[tabela].ativa = ["sim", "true", "ativo", "ativa", "ligado"].includes(
+        linhaAtiva.valor.trim().toLowerCase(),
+      );
+    }
+    const linhaDias = achar(chaves.dias, "dias");
+    const dias = linhaDias ? numeroPt(linhaDias.valor) : null;
+    if (dias !== null && Number.isFinite(dias)) {
+      resultado[tabela].dias = Math.min(3650, Math.max(1, Math.round(dias)));
+    }
+  }
+  return resultado;
+}
+
+function hojeISO(): string {
+  const [dia = "01", mes = "01", ano = "2026"] = agoraSP().data.split("/");
+  return `${ano}-${mes}-${dia}`;
+}
+
+// Primeiro dia que fica guardado mantendo `dias` dias contando hoje:
+// manter 1 = só hoje (exclui o dia anterior); manter 7 = hoje e os 6
+// dias anteriores. Registro com data anterior a este limite sai.
+function limiteRetencaoISO(dias: number): string {
+  return somarDiasISO(hojeISO(), -(dias - 1));
+}
+
+// Passo de limpeza das Separações (2.4.0): roda na gravação das
+// marcações e ao salvar a retenção. Desligada, não há passo.
+function passoLimpezaSeparacoes(
+  retencao: RetencaoTabela,
+): string | null {
+  if (!retencao.ativa) return null;
+  const limiteBR = isoParaBR(limiteRetencaoISO(retencao.dias));
+  return `LIMPEZA DA RETENÇÃO (Separações, manter ${retencao.dias} dia(s)): apague (limpe o conteúdo A:E) toda linha da aba Separações cuja Data seja anterior a ${limiteBR} — só os registros de ${limiteBR} em diante ficam guardados. Datas de hoje em diante nunca são apagadas nesta limpeza, e linha sem data legível também fica. Não toque em nenhuma outra aba.`;
+}
+
+// Passo de limpeza das Confirmações (2.4.0): roda ao registrar uma
+// confirmação de dose e ao salvar a retenção. Desligada, não há passo.
+function passoLimpezaConfirmacoes(
+  retencao: RetencaoTabela,
+): string | null {
+  if (!retencao.ativa) return null;
+  const limiteBR = isoParaBR(limiteRetencaoISO(retencao.dias));
+  return `LIMPEZA DA RETENÇÃO (Confirmações, manter ${retencao.dias} dia(s)): leia "Confirmações!A1:G500" e apague (limpe o conteúdo A:G) toda linha cuja Data (coluna A, em dd/mm/aaaa ou aaaa-mm-dd) seja anterior a ${limiteBR} — só as confirmações de ${limiteBR} em diante ficam guardadas. Nunca apague a confirmação de hoje, linha de ${limiteBR} em diante nem linha sem data legível. Não toque em nenhuma outra aba.`;
+}
+
+// Passo de consolidação + limpeza dos Movimentos (2.4.0): o saldo do
+// Estoque é a soma das quantidades de Movimentos, então o que sai do
+// prazo primeiro vira uma linha "saldo de abertura" por medicamento
+// (a soma do que vai sair), datada do primeiro dia guardado; só depois
+// as linhas antigas são apagadas, e os saldos relidos precisam estar
+// exatamente iguais aos de antes da limpeza. Desligada, não há passo.
+function passoConsolidacaoMovimentos(
+  retencao: RetencaoTabela,
+  operacaoId: number,
+): string | null {
+  if (!retencao.ativa) return null;
+  const limiteISO = limiteRetencaoISO(retencao.dias);
+  const limiteBR = isoParaBR(limiteISO);
+  const limiteCarimbo = limiteISO.replaceAll("-", "");
+  return [
+    `RETENÇÃO DE MOVIMENTOS (manter ${retencao.dias} dia(s): ficam os registros de ${limiteBR} em diante; o dia anterior ao limite e tudo antes dele sai, sem mudar saldo nenhum):`,
+    `a. Leia "Movimentos!A1:G1000" (se a aba tiver mais de 1000 linhas, leia também "Movimentos!A1001:G5000") e "Estoque!A1:E100". Anote o saldo atual de cada medicamento (coluna B do Estoque): são os saldos que precisam continuar exatamente iguais depois da limpeza.`,
+    `b. Separe as linhas de Movimentos cuja Data/hora (coluna B, dd/mm/aaaa) seja anterior a ${limiteBR} (compare só a data). Linha sem data legível NÃO entra na limpeza. Se não houver nenhuma linha antiga, pule direto para o passo seguinte, sem gravar nada.`,
+    `c. Para cada medicamento (coluna D) com linhas antigas, some as Quantidades (coluna E) dessas linhas — número; célula vazia vale 0. Esse total é o saldo de abertura do medicamento. Se o total for 0, nenhuma linha de abertura é necessária para ele.`,
+    `d. Grave o saldo de abertura de cada medicamento com total diferente de 0 ANTES de apagar qualquer coisa: linha com ID "saldo-abertura-${limiteCarimbo}-<medicamento em minúsculas, sem acento, espaços virando hífen>", Data/hora "${limiteBR} 00:00", Tipo "saldo de abertura", Medicamento, Quantidade = o total calculado (NÚMERO no JSON, sem aspas, com ponto decimal se houver fração e sinal de menos se for negativo), Autor "${CONFIG.nomeQuemCuida}", Observação "consolidação da retenção de registros: soma dos movimentos anteriores a ${limiteBR} (manter ${retencao.dias} dia(s))". Se já existir uma linha com esse ID (tentativa anterior que parou no meio), NÃO crie outra: atualize só a Quantidade dela para o total recalculado. Senão, escreva na primeira linha totalmente vazia (spreadsheets values update, range "Movimentos!A{N}:G{N}", valueInputOption "RAW").`,
+    `e. Só depois de gravar/atualizar todas as aberturas, apague as linhas antigas separadas no item b (limpe o conteúdo A:G de cada uma). Nunca apague o cabeçalho, linha de ${limiteBR} em diante nem as aberturas recém-gravadas.`,
+    `f. Releia "Estoque!A1:E100" e compare o saldo de cada medicamento com o anotado no item a: precisam estar exatamente iguais. Se algum diferir, NÃO tente corrigir gravando ou apagando de novo: chame registrarFalhaOperacao com operacaoId ${operacaoId} e um erro dizendo o medicamento e os saldos de antes e depois da limpeza, e pare.`,
+  ].join("\n   ");
+}
+
+// O que a releitura precisa mostrar da retenção para a operação
+// concluir: nenhum registro anterior ao limite nas tabelas limpas e,
+// nos Movimentos, os saldos iguais aos esperados (com a tolerância da
+// baixa de consumo entre o retrato e a gravação — saldo acima do
+// esperado nunca é tolerado, porque consolidação não cria saldo).
+interface RetencaoVerificacao {
+  separacoesLimiteISO?: string;
+  confirmacoesLimiteISO?: string;
+  movimentosLimiteISO?: string;
+  saldosEsperados?: Record<string, { saldo: number; tolerancia: number }>;
+}
+
+// Saldos esperados depois da consolidação, a partir do retrato atual:
+// o saldo de cada medicamento, com o ajuste da própria operação
+// (compra soma, correção fixa o valor contado) e tolerância para a
+// baixa dos dias entre o retrato e agora. Sem retrato, só o limite é
+// conferido na releitura (a igualdade dos saldos é conferida pelo
+// agente antes/depois, no passo da consolidação).
+function saldosEsperadosRetencao(
+  atual: { dados: Snapshot; fetchedAt: Date } | null,
+  ajustes?: Record<string, number>,
+): Record<string, { saldo: number; tolerancia: number }> | undefined {
+  if (!atual) return undefined;
+  const diasDesdeRetrato = Math.floor(
+    (Date.now() - atual.fetchedAt.getTime()) / 86400000,
+  );
+  const esperado: Record<string, { saldo: number; tolerancia: number }> = {};
+  for (const item of atual.dados.estoque) {
+    const saldo = numeroPt(item.saldoCp);
+    if (saldo === null) continue;
+    const consumo = numeroPt(item.consumoCpDia) ?? 0;
+    esperado[item.medicamento.trim()] = {
+      saldo: ajustes?.[item.medicamento.trim()] ?? saldo,
+      tolerancia: consumo * (diasDesdeRetrato + 1) + 0.01,
+    };
+  }
+  return Object.keys(esperado).length > 0 ? esperado : undefined;
+}
+
+// Verificação de retenção de uma gravação em Movimentos (2.4.0):
+// undefined com a retenção desligada (a operação segue como antes);
+// ligada, a releitura precisa trazer as linhas de Movimentos sem nada
+// anterior ao limite e os saldos iguais aos esperados.
+function verificacaoRetencaoMovimentos(
+  atual: { dados: Snapshot; fetchedAt: Date } | null,
+  retencao: RetencaoTabela,
+  ajustes?: Record<string, number>,
+): Verificacao | undefined {
+  if (!retencao.ativa) return undefined;
+  return {
+    tipo: "retencao",
+    retencao: {
+      movimentosLimiteISO: limiteRetencaoISO(retencao.dias),
+      saldosEsperados: saldosEsperadosRetencao(atual, ajustes),
+    },
+  };
+}
+
+function instrucoesLeitura(opcoes?: { incluirMovimentos?: boolean }): string {
   return [
     `Leia a planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) com o conector Google Sheets:`,
     `/opt/hatch/bin/hatch_gws_cli sheets spreadsheets values get --params '{"spreadsheetId":"${PLANILHA_ID}","range":"<ABA>"}'`,
@@ -445,6 +687,9 @@ function instrucoesLeitura(): string {
     `- config: pares Chave/Valor → {chave, valor}.`,
     `- confirmacoes: linhas da aba Confirmações → Data, Bloco, Resposta, Horário da resposta, Quem registrou, Observação, ID → data, bloco, resposta, horarioResposta, quemRegistrou, observacao, id. Todas as linhas com Data ou ID preenchido; se a aba estiver vazia, lista vazia. Não use mais as linhas de Movimentos para isto.`,
     `- movimentosTotal: quantidade total de linhas retornadas na leitura de Movimentos, incluindo o cabeçalho. Conte exatamente; não estime.`,
+    opcoes?.incluirMovimentos
+      ? `- movimentos: linhas da aba Movimentos → ID, Data/hora, Tipo, Medicamento, Quantidade (cp), Autor, Observação → id, dataHora, tipo, medicamento, quantidade, autor, observacao. Todas as linhas de dados, na ordem da planilha, com os valores exatamente como estão nas células (a quantidade como texto, do jeito que a célula mostra). É com estas linhas que a retenção de registros é conferida: nenhum registro anterior ao limite pode ter sobrado.`
+      : `- movimentos: omita este campo nesta leitura (só o movimentosTotal acima); as linhas de Movimentos só são trazidas quando a operação confere a retenção de registros.`,
     `Leia todas as abas nesta execução, depois de qualquer escrita que você tenha feito. Nunca reaproveite valores de uma leitura anterior, principalmente saldos da aba Estoque: se você acabou de registrar uma compra, o saldo relido já tem que incluí-la.`,
     `Se a leitura falhar, não chame salvarSnapshot com dados inventados; apenas encerre relatando a falha.`,
   ].join("\n");
@@ -593,7 +838,11 @@ function slugTexto(valor: string): string {
 // exame/infusão contar como concluída. Sem isso, uma leitura desatualizada
 // marcava o registro como feito e a tela continuava mostrando o estado
 // antigo (mesmo problema já corrigido para compra/correção de saldo).
-type Verificacao =
+// Retenção de registros (2.4.0): qualquer operação que limpa uma tabela
+// carrega em `retencao` o limite (e, nos Movimentos, os saldos
+// esperados) que a releitura precisa confirmar, além da verificação
+// própria dela.
+type VerificacaoBase =
   | { tipo: "exame-presente"; id: string; campos?: Record<string, string> }
   | { tipo: "exame-ausente"; id: string }
   | {
@@ -628,13 +877,26 @@ type Verificacao =
   | { tipo: "medicamento-ausente"; medicamento: string; id?: string }
   // Separações (2.3.0): cada alteração precisa aparecer na aba relida
   // (marcado = linha com Separado sim; desmarcado = nenhuma linha sim
-  // daquele dia+medicamento) e nenhum registro anterior ao limite
-  // (7 dias atrás) pode ter sobrado da limpeza.
+  // daquele dia+medicamento) e nenhum registro anterior ao limite da
+  // retenção (2.4.0; limite vazio = retenção desligada, sem limpeza)
+  // pode ter sobrado da limpeza.
   | {
       tipo: "separacao-lote";
       alteracoes: { dataISO: string; medicamento: string; separado: boolean }[];
       limiteISO: string;
-    };
+    }
+  // Retenção de registros (2.4.0): salvar a retenção nas Configurações
+  // confere as seis chaves relidas pela leitura tolerante da Config
+  // (a chave semeada pode ter grafia um pouco diferente da canônica).
+  | {
+      tipo: "retencao-config";
+      valores: Record<TabelaRetencao, RetencaoTabela>;
+    }
+  // Operação cuja única conferência é a retenção (gravação em
+  // Movimentos com consolidação, 2.4.0).
+  | { tipo: "retencao" };
+
+type Verificacao = VerificacaoBase & { retencao?: RetencaoVerificacao };
 
 function campoConfere(esperado: string, lido: string): boolean {
   const a = esperado.trim().replace(/\s+/g, " ").toLowerCase();
@@ -654,7 +916,90 @@ function camposConferem(
   );
 }
 
+// Conferência da retenção na releitura (2.4.0): nenhum registro
+// anterior ao limite nas tabelas limpas e, nos Movimentos, as linhas
+// trazidas na leitura sem nada anterior ao limite e os saldos iguais
+// aos esperados (tolerância só para a baixa de consumo; saldo acima do
+// esperado reprova — consolidação não cria saldo). Linha sem data
+// legível não reprova: ela não entra na limpeza.
+function retencaoConfere(
+  retencao: RetencaoVerificacao | undefined,
+  dados: Snapshot,
+): boolean {
+  if (!retencao) return true;
+  const dataDaLinha = (valor: string) =>
+    parseDataHoraPlanilha(valor)?.data ?? "";
+  if (retencao.separacoesLimiteISO) {
+    if (!dados.separacoes) return false;
+    const limite = retencao.separacoesLimiteISO;
+    if (
+      !dados.separacoes.every((l) => {
+        const d = dataDaLinha(l.data);
+        return !d || d >= limite;
+      })
+    ) {
+      return false;
+    }
+  }
+  if (retencao.confirmacoesLimiteISO) {
+    const limite = retencao.confirmacoesLimiteISO;
+    if (
+      !dados.confirmacoes.every((c) => {
+        const d = dataDaLinha(c.data || c.dataHora);
+        return !d || d >= limite;
+      })
+    ) {
+      return false;
+    }
+  }
+  if (retencao.movimentosLimiteISO) {
+    if (!dados.movimentos) return false;
+    const limite = retencao.movimentosLimiteISO;
+    if (
+      !dados.movimentos.every((m) => {
+        const d = dataDaLinha(m.dataHora);
+        return !d || d >= limite;
+      })
+    ) {
+      return false;
+    }
+    for (const [medicamento, esperado] of Object.entries(
+      retencao.saldosEsperados ?? {},
+    )) {
+      const item = dados.estoque.find(
+        (e) =>
+          e.medicamento.trim().toLowerCase() ===
+          medicamento.trim().toLowerCase(),
+      );
+      const saldo = item ? numeroPt(item.saldoCp) : null;
+      if (saldo === null) continue;
+      if (
+        saldo > esperado.saldo + 0.01 ||
+        saldo < esperado.saldo - esperado.tolerancia
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function verificacaoConfere(verificacao: Verificacao, dados: Snapshot): boolean {
+  if (!retencaoConfere(verificacao.retencao, dados)) return false;
+  if (verificacao.tipo === "retencao") return true;
+  if (verificacao.tipo === "retencao-config") {
+    const lida = retencaoDaConfig(dados.config);
+    const tabelas: TabelaRetencao[] = [
+      "separacoes",
+      "confirmacoes",
+      "movimentos",
+    ];
+    return tabelas.every(
+      (tabela) =>
+        lida[tabela].ativa === verificacao.valores[tabela].ativa &&
+        lida[tabela].dias === verificacao.valores[tabela].dias,
+    );
+  }
   if (verificacao.tipo === "separacao-lote") {
     const linhas = dados.separacoes ?? [];
     const dataDaLinha = (valor: string) =>
@@ -669,10 +1014,12 @@ function verificacaoConfere(verificacao: Verificacao, dados: Snapshot): boolean 
       );
       return alt.separado ? marcada : !marcada;
     });
-    const limpezaOk = linhas.every((l) => {
-      const d = dataDaLinha(l.data);
-      return !d || d >= verificacao.limiteISO;
-    });
+    const limpezaOk =
+      !verificacao.limiteISO ||
+      linhas.every((l) => {
+        const d = dataDaLinha(l.data);
+        return !d || d >= verificacao.limiteISO;
+      });
     return alteracoesOk && limpezaOk;
   }
   if (verificacao.tipo === "confirmacao-presente") {
@@ -780,6 +1127,7 @@ async function criarOperacao(
     | "infusao-agenda"
     | "confirmacao-dose"
     | "configuracoes-notificacao"
+    | "configuracoes-retencao"
     | "cadastro-medicamento"
     | "edicao-medicamento"
     | "status-medicamento"
@@ -1582,7 +1930,9 @@ export const Actions = {
         .orderBy(desc(schema.operacoes.id))
         .limit(10);
       return {
-        dados: atual?.dados ?? null,
+        // As linhas de Movimentos do retrato servem só para conferir a
+        // retenção no servidor (2.4.0); a tela não as usa e não as recebe.
+        dados: atual ? { ...atual.dados, movimentos: undefined } : null,
         atualizadoEm: atual?.fetchedAt.toISOString() ?? null,
         status: await refreshStatus(ctx, REFRESH_KEY),
         operacoes: ops.map((op) => ({
@@ -1629,6 +1979,10 @@ export const Actions = {
         exames: dadosBrutos.exames ?? armazenado?.dados.exames,
         infusoes: dadosBrutos.infusoes ?? armazenado?.dados.infusoes,
         separacoes: dadosBrutos.separacoes ?? armazenado?.dados.separacoes,
+        // Movimentos (2.4.0) não é preservado de leitura anterior: as
+        // linhas só valem para a conferência da retenção desta leitura;
+        // leitura comum, sem as linhas, limpa as guardadas.
+        movimentos: dadosBrutos.movimentos,
       };
       const ops = await db
         .select()
@@ -1640,12 +1994,21 @@ export const Actions = {
         : undefined;
 
       // Leitura desatualizada não sobrescreve o retrato: ou ela viu menos
-      // linhas de Movimentos que a guardada (append-only), ou ainda não
-      // mostra um registro recente (saldo de compra/correção, linha de
-      // exame, próxima infusão). Foi assim que compras registradas
-      // deixaram o aviso na tela Hoje.
+      // linhas de Movimentos que a guardada, ou ainda não mostra um
+      // registro recente (saldo de compra/correção, linha de exame,
+      // próxima infusão). Foi assim que compras registradas deixaram o
+      // aviso na tela Hoje. Com a retenção de Movimentos ativa (2.4.0),
+      // porém, a aba encolhe de propósito na limpeza: menos linhas não
+      // é leitura velha, é a retenção aplicada — sem esta exceção, o
+      // retrato nunca mais atualizaria depois da primeira limpeza.
+      const retencaoMovimentosAtiva =
+        retencaoDaConfig(dados.config).movimentos.ativa ||
+        (armazenado
+          ? retencaoDaConfig(armazenado.dados.config).movimentos.ativa
+          : false);
       const contagemAntiga = Boolean(
         armazenado &&
+          !retencaoMovimentosAtiva &&
           dados.movimentosTotal > 0 &&
           armazenado.dados.movimentosTotal > dados.movimentosTotal,
       );
@@ -1706,7 +2069,7 @@ export const Actions = {
         if (verificacao && !verificacaoConfere(verificacao, dados)) {
           falha = {
             opId: opAtual.id,
-            mensagemReleitura: `A leitura anterior da planilha "${CONFIG.nomePlanilha}" ainda não confirmou este registro: ${opAtual.detalhe}. Releia a planilha agora, do zero, incluindo as abas Exames, Infusões e Separações. NÃO escreva nada na planilha nesta releitura; é só leitura, o registro já foi feito. Se na releitura o registro não estiver como esperado, chame registrarFalhaOperacao com operacaoId ${opAtual.id} e um erro curto dizendo o que a planilha mostra, em vez de chamar salvarSnapshot.`,
+            mensagemReleitura: `A leitura anterior da planilha "${CONFIG.nomePlanilha}" ainda não confirmou este registro: ${opAtual.detalhe}. Releia a planilha agora, do zero, incluindo as abas Exames, Infusões, Separações e Movimentos. NÃO escreva nada na planilha nesta releitura; é só leitura, o registro já foi feito. Se na releitura o registro não estiver como esperado, chame registrarFalhaOperacao com operacaoId ${opAtual.id} e um erro curto dizendo o que a planilha mostra, em vez de chamar salvarSnapshot.`,
             erroConfirmacao: `Não consegui confirmar na planilha: ${opAtual.detalhe}. Toque em Atualizar e confira a planilha antes de repetir, para não lançar duas vezes.`,
           };
         }
@@ -1756,7 +2119,12 @@ export const Actions = {
               falha.mensagemReleitura,
               `Depois chame salvarSnapshot incluindo operacaoId: ${opAtual.id}.`,
               ``,
-              instrucoesLeitura(),
+              instrucoesLeitura({
+                incluirMovimentos: Boolean(
+                  lerVerificacao(opAtual.verificacao)?.retencao
+                    ?.movimentosLimiteISO,
+                ),
+              }),
             ].join("\n"),
             { expectsAction: "salvarSnapshot" },
           );
@@ -1797,9 +2165,11 @@ export const Actions = {
   // a rotina de quem cuida confere para avisar no Muse dele se faltar
   // confirmação, no lugar do e-mail. Quem cuida também pode registrar
   // (ex.: ela avisou por telefone); a coluna Quem registrou diz quem foi.
+  // Retenção (2.4.0): a mesma gravação apaga as confirmações fora do
+  // prazo configurado nas Configurações (padrão: manter 90 dias).
   confirmarDose: defineAction({
     description:
-      "Registra a confirmação de um bloco de medicação (tomou ou não tomou) na aba Confirmações da planilha, pelo agente, com data, horário da resposta e quem registrou, e relê a planilha para confirmar. É o registro que a notificação de quem cuida confere, sem e-mail.",
+      "Registra a confirmação de um bloco de medicação (tomou ou não tomou) na aba Confirmações da planilha, pelo agente, com data, horário da resposta e quem registrou, apaga na mesma gravação as confirmações fora do prazo da retenção de registros configurada nas Configurações (padrão: manter 90 dias) e relê a planilha para confirmar. É o registro que a notificação de quem cuida confere, sem e-mail.",
     request: z.object({
       bloco: z
         .string()
@@ -1853,6 +2223,10 @@ export const Actions = {
           idConfirmacao,
         ],
       ]);
+      const retencaoConfirmacoes = retencaoDaConfig(
+        atual?.dados.config ?? [],
+      ).confirmacoes;
+      const passoLimpeza = passoLimpezaConfirmacoes(retencaoConfirmacoes);
       return criarOperacao(
         ctx,
         "confirmacao-dose",
@@ -1861,14 +2235,28 @@ export const Actions = {
           [
             `Registre uma confirmação de dose na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
-            `1. Leia "Confirmações!A1:G500". Se já existir uma linha com ID "${idConfirmacao}" na coluna G, NÃO crie outra: a confirmação já está registrada; siga direto para a releitura final.`,
-            `2. Senão, ache a primeira linha totalmente vazia (número N) e escreva nela, com spreadsheets values update, range "Confirmações!A{N}:G{N}", valueInputOption "RAW", values: ${linha} (Data, Bloco, Resposta, Horário da resposta, Quem registrou, Observação, ID). NUNCA edite nem apague linhas existentes da aba Confirmações.`,
-            `3. Leia a linha de volta para confirmar que gravou. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Confirmações relida a linha com ID "${idConfirmacao}".`,
+            `1. Leia "Confirmações!A1:G500". Se já existir uma linha com ID "${idConfirmacao}" na coluna G, NÃO crie outra: a confirmação já está registrada; siga para o passo 3.`,
+            `2. Senão, ache a primeira linha totalmente vazia (número N) e escreva nela, com spreadsheets values update, range "Confirmações!A{N}:G{N}", valueInputOption "RAW", values: ${linha} (Data, Bloco, Resposta, Horário da resposta, Quem registrou, Observação, ID). Não edite nem apague linhas existentes da aba Confirmações fora da limpeza da retenção do passo seguinte, se houver. Leia a linha de volta para confirmar que gravou. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            ...(passoLimpeza ? [`3. ${passoLimpeza}`] : []),
+            `${passoLimpeza ? 4 : 3}. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Confirmações relida a linha com ID "${idConfirmacao}"${passoLimpeza ? " e nenhum registro anterior ao limite da retenção" : ""}.`,
             ``,
             instrucoesLeitura(),
           ].join("\n"),
-        { verificacao: { tipo: "confirmacao-presente", id: idConfirmacao } },
+        {
+          verificacao: {
+            tipo: "confirmacao-presente",
+            id: idConfirmacao,
+            ...(retencaoConfirmacoes.ativa
+              ? {
+                  retencao: {
+                    confirmacoesLimiteISO: limiteRetencaoISO(
+                      retencaoConfirmacoes.dias,
+                    ),
+                  },
+                }
+              : {}),
+          },
+        },
       );
     },
   }),
@@ -1881,14 +2269,15 @@ export const Actions = {
   // edição local: o botão Salvar manda todas as alterações de uma
   // vez, para não abrir várias escritas ao mesmo tempo na mesma aba,
   // e "Salvo" só aparece com a releitura confirmando. Cada
-  // gravação apaga também os registros com data anterior a 7 dias
-  // atrás: só os últimos 7 dias ficam guardados. Só conclui com a
+  // gravação apaga também os registros fora do prazo da retenção
+  // configurada nas Configurações (2.4.0; padrão: manter 7 dias).
+  // Só conclui com a
   // releitura confirmando cada alteração e a limpeza. É desta aba que
   // os dois lados leem o indicativo da tela Hoje (até que dia há
   // remédio separado; aviso quando amanhã ainda não está separado).
   registrarSeparacoes: defineAction({
     description:
-      "Grava as marcações da tela Separar medicamentos na aba Separações da planilha (só quem cuida): marcar cria/atualiza a linha do dia e medicamento, desmarcar apaga a linha, e registros com data anterior a 7 dias atrás são apagados na mesma gravação. Relê a planilha para confirmar.",
+      "Grava as marcações da tela Separar medicamentos na aba Separações da planilha (só quem cuida): marcar cria/atualiza a linha do dia e medicamento, desmarcar apaga a linha, e registros fora do prazo da retenção de registros configurada nas Configurações (padrão: manter 7 dias) são apagados na mesma gravação. Relê a planilha para confirmar.",
     request: z.object({
       alteracoes: z
         .array(
@@ -1910,9 +2299,15 @@ export const Actions = {
       const { data: hojeBR, hora } = agoraSP();
       const [hd = "01", hm = "01", ha = "2026"] = hojeBR.split("/");
       const hojeISO = `${ha}-${hm}-${hd}`;
-      const limiteISO = somarDiasISO(hojeISO, -7);
-      const limiteBR = isoParaBR(limiteISO);
       const atual = await lerSnapshot(ctx);
+      const retencaoSeparacoes = retencaoDaConfig(
+        atual?.dados.config ?? [],
+      ).separacoes;
+      const limiteISO = retencaoSeparacoes.ativa
+        ? limiteRetencaoISO(retencaoSeparacoes.dias)
+        : "";
+      const limiteBR = limiteISO ? isoParaBR(limiteISO) : "";
+      const passoLimpeza = passoLimpezaSeparacoes(retencaoSeparacoes);
       if (!atual) {
         throw new Error(
           "Ainda não li a planilha nesta instalação. Toque em Atualizar e tente de novo.",
@@ -2006,9 +2401,13 @@ export const Actions = {
             `1. Leia "Separações!A1:E1000" e confira o cabeçalho: Data, Medicamento, Separado, Quem separou, Atualizado em. Se a aba não existir ou o cabeçalho for outro, NÃO crie nem altere nada: chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
             `2. MARCAR (criar ou atualizar a linha de cada par Data+Medicamento, comparando a Data como dd/mm/aaaa e o Medicamento sem diferenciar maiúsculas): ${JSON.stringify(linhasGravar)} — cada item é a linha completa (Data, Medicamento, Separado, Quem separou, Atualizado em). Se já existir linha do par, escreva por cima dela (spreadsheets values update, range "Separações!A{R}:E{R}", valueInputOption "RAW"); se não existir, escreva na primeira linha totalmente vazia. Nunca duplique o par.`,
             `3. DESMARCAR (apagar o registro de cada par Data+Medicamento): ${JSON.stringify(linhasApagar)} — limpe o conteúdo A:E de cada linha existente do par (values update com células vazias ou clear do range); linha que não existe já está desmarcada, não faça nada.`,
-            `4. LIMPEZA: apague (limpe o conteúdo A:E) toda linha cuja Data seja anterior a ${limiteBR} (7 dias atrás) — só os registros dos últimos 7 dias ficam guardados. Datas de hoje em diante nunca são apagadas nesta limpeza. Não toque em nenhuma outra aba nem em linhas dentro do período que não estejam nos passos 2 e 3.`,
-            `5. Leia "Separações!A1:E1000" de volta e confira: cada par marcado com Separado "sim", nenhum par desmarcado presente e nenhum registro anterior a ${limiteBR}. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `6. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId} e a lista separacoes com as linhas relidas da aba Separações.`,
+            ...(passoLimpeza
+              ? [
+                  `4. ${passoLimpeza} Não toque em linhas dentro do período que não estejam nos passos 2 e 3.`,
+                ]
+              : []),
+            `${passoLimpeza ? 5 : 4}. Leia "Separações!A1:E1000" de volta e confira: cada par marcado com Separado "sim" e nenhum par desmarcado presente${passoLimpeza ? ` e nenhum registro anterior a ${limiteBR}` : ""}. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `${passoLimpeza ? 6 : 5}. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId} e a lista separacoes com as linhas relidas da aba Separações.`,
             ``,
             instrucoesLeitura(),
           ].join("\n"),
@@ -2176,6 +2575,123 @@ export const Actions = {
             instrucoesLeitura(),
           ].join("\n"),
         { verificacao: { tipo: "config-valores", valores } },
+      );
+    },
+  }),
+
+  // Configurações — Retenção de registros (2.4.0, só quem cuida): a
+  // seção de manutenção das Configurações edita localmente o
+  // interruptor e os dias de cada tabela que cresce (Separações,
+  // Confirmações e Movimentos) e o botão "Salvar e aplicar" grava as
+  // seis chaves na Config de uma vez e já aplica a limpeza das tabelas
+  // ligadas na mesma operação — nos Movimentos, consolidando o saldo
+  // de abertura antes de apagar e só concluindo com a releitura
+  // conferindo as chaves, nenhum registro anterior aos limites e os
+  // saldos iguais. Padrões: Separações 7 dias, Confirmações 90 dias,
+  // Movimentos 1 dia (só hoje, exclui o dia anterior; 7 mantém a
+  // última semana). Depois, a limpeza continua rodando nas gravações
+  // de cada tabela (salvar separações, confirmar dose, gravar em
+  // Movimentos). Quem toma não vê a seção e o servidor recusa.
+  salvarConfiguracaoRetencao: defineAction({
+    description:
+      "Salva e aplica de uma vez, na seção Retenção de registros das Configurações de quem cuida, o interruptor e os dias para manter de cada tabela que cresce (Separações, padrão 7 dias; Confirmações, padrão 90 dias; Movimentos, padrão 1 dia — só hoje, exclui o dia anterior, podendo escolher 7 ou outro valor), gravando sim/não e os dias nas chaves de retenção da aba Config pelo agente e aplicando a limpeza das tabelas ligadas na mesma operação (nos Movimentos, consolidando o saldo de abertura de cada medicamento antes de apagar, para o saldo não mudar), relendo a planilha para confirmar chaves, limites e saldos iguais. Só quem cuida pode mudar.",
+    request: z.object({
+      separacoesAtiva: z.boolean(),
+      separacoesDias: z.number().int().min(1).max(3650),
+      confirmacoesAtiva: z.boolean(),
+      confirmacoesDias: z.number().int().min(1).max(3650),
+      movimentosAtiva: z.boolean(),
+      movimentosDias: z.number().int().min(1).max(3650),
+    }),
+    response: z.object({ operacaoId: z.number() }),
+    async handler(ctx, args) {
+      exigirQuemCuida(
+        "Configurações",
+        "As Configurações ficam com quem cuida: nesta instalação (quem toma) a retenção de registros não pode ser configurada.",
+      );
+      const valores: Record<TabelaRetencao, RetencaoTabela> = {
+        separacoes: { ativa: args.separacoesAtiva, dias: args.separacoesDias },
+        confirmacoes: {
+          ativa: args.confirmacoesAtiva,
+          dias: args.confirmacoesDias,
+        },
+        movimentos: { ativa: args.movimentosAtiva, dias: args.movimentosDias },
+      };
+      const simNao = (ligado: boolean) => (ligado ? "sim" : "não");
+      const itens: [string, string][] = [
+        [CHAVES_RETENCAO.separacoes.ativa, simNao(valores.separacoes.ativa)],
+        [CHAVES_RETENCAO.separacoes.dias, String(valores.separacoes.dias)],
+        [
+          CHAVES_RETENCAO.confirmacoes.ativa,
+          simNao(valores.confirmacoes.ativa),
+        ],
+        [CHAVES_RETENCAO.confirmacoes.dias, String(valores.confirmacoes.dias)],
+        [CHAVES_RETENCAO.movimentos.ativa, simNao(valores.movimentos.ativa)],
+        [CHAVES_RETENCAO.movimentos.dias, String(valores.movimentos.dias)],
+      ];
+      const atual = await lerSnapshot(ctx);
+      const passoSeparacoes = passoLimpezaSeparacoes(valores.separacoes);
+      const passoConfirmacoes = passoLimpezaConfirmacoes(
+        valores.confirmacoes,
+      );
+      const retencaoVerificacao: RetencaoVerificacao = {
+        ...(valores.separacoes.ativa
+          ? {
+              separacoesLimiteISO: limiteRetencaoISO(valores.separacoes.dias),
+            }
+          : {}),
+        ...(valores.confirmacoes.ativa
+          ? {
+              confirmacoesLimiteISO: limiteRetencaoISO(
+                valores.confirmacoes.dias,
+              ),
+            }
+          : {}),
+        ...(valores.movimentos.ativa
+          ? {
+              movimentosLimiteISO: limiteRetencaoISO(valores.movimentos.dias),
+              saldosEsperados: saldosEsperadosRetencao(atual),
+            }
+          : {}),
+      };
+      return criarOperacao(
+        ctx,
+        "configuracoes-retencao",
+        "Salvando e aplicando a retenção de registros",
+        (operacaoId) => {
+          const passoMovimentos = passoConsolidacaoMovimentos(
+            valores.movimentos,
+            operacaoId,
+          );
+          const limpezas = [
+            passoSeparacoes,
+            passoConfirmacoes,
+            passoMovimentos,
+          ].filter((passo): passo is string => Boolean(passo));
+          const passos = [
+            `Pares chave/valor a gravar na aba Config, exatamente assim: ${JSON.stringify(itens)}`,
+            `Leia "Config!A1:B100" uma vez e monte o mapa das linhas existentes. Para cada par: ache a linha cuja chave (coluna A, sem espaços nas pontas, sem diferenciar maiúsculas nem acentos) é a chave do par — ou, se ela não existir com essa grafia, a linha cuja chave contém "retenção" (ou "retencao"), o nome da tabela do par (separações/confirmações/movimentos) e "ativa" ou "dias", conforme o par: é a mesma chave semeada com grafia um pouco diferente, atualize o valor dela sem renomear a chave e sem criar outra. Achando a linha, escreva só a célula do valor (spreadsheets values update, range "Config!B{R}", valueInputOption "RAW", values: [[valor]]). Não achando nenhuma, escreva o par inteiro na primeira linha totalmente vazia (range "Config!A{N}:B{N}", RAW, values: [[chave, valor]]) e considere essa linha ocupada para os próximos pares. Não toque em nenhuma outra chave da Config — em especial "${CHAVE_PAUSA_LEMBRETES}" fica exatamente como está.`,
+            ...limpezas,
+            `Leia "Config!A1:B100" de volta e confira cada par gravado. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na Config relida as chaves de retenção com os valores gravados${limpezas.length > 0 ? " e nenhum registro anterior aos limites nas tabelas limpas" : ""}${passoMovimentos ? ", com os saldos do Estoque iguais aos de antes da consolidação" : ""}.`,
+          ];
+          return [
+            `Atualize a retenção de registros na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). Apagar registro fora do prazo é definitivo: faça só o que os passos abaixo mandam, nada além.`,
+            ``,
+            ...passos.map((passo, i) => `${i + 1}. ${passo}`),
+            ``,
+            instrucoesLeitura({
+              incluirMovimentos: valores.movimentos.ativa,
+            }),
+          ].join("\n");
+        },
+        {
+          verificacao: {
+            tipo: "retencao-config",
+            valores,
+            retencao: retencaoVerificacao,
+          },
+        },
       );
     },
   }),
@@ -2517,7 +3033,7 @@ export const Actions = {
 
   registrarCompra: defineAction({
     description:
-      "Registra uma compra de quem cuida (caixas × comprimidos por caixa) acrescentando uma linha em Movimentos na planilha (append-only) e relê a planilha em seguida.",
+      "Registra uma compra de quem cuida (caixas × comprimidos por caixa) acrescentando uma linha em Movimentos na planilha, aplica na mesma gravação a retenção de Movimentos configurada nas Configurações (padrão: manter 1 dia, consolidando o saldo de abertura antes de apagar o que passou do prazo, sem mudar saldo) e relê a planilha em seguida.",
     request: z.object({
       medicamento: z.string().trim().min(1).max(200),
       caixas: z.number().int().positive().max(1000),
@@ -2563,25 +3079,49 @@ export const Actions = {
           saldoMinimoCp = saldoAntes + anteriores + totalCp;
         }
       }
+      const retencaoMovimentos = retencaoDaConfig(
+        atual?.dados.config ?? [],
+      ).movimentos;
+      const nomeNoEstoque =
+        atual?.dados.estoque.find(
+          (e) =>
+            e.medicamento.trim().toLowerCase() ===
+            args.medicamento.trim().toLowerCase(),
+        )?.medicamento.trim() ?? args.medicamento;
       const resultado = await criarOperacao(
         ctx,
         "compra",
         `Compra de ${quantidade} cp de ${args.medicamento} (${detalheCaixas})`,
-        (operacaoId) =>
-          [
+        (operacaoId) => {
+          const passoRetencao = passoConsolidacaoMovimentos(
+            retencaoMovimentos,
+            operacaoId,
+          );
+          return [
             `Registre uma compra de ${CONFIG.nomeQuemCuida} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
-            `1. Leia "Movimentos!A1:G1000" e ache a primeira linha totalmente vazia (número N). NUNCA edite nem apague linhas existentes.`,
+            `1. Leia "Movimentos!A1:G1000" e ache a primeira linha totalmente vazia (número N). Não edite nem apague linhas existentes fora da retenção do passo 4, se houver.`,
             `2. Escreva nessa linha, com spreadsheets values update, range "Movimentos!A{N}:G{N}", valueInputOption "RAW", values: [["${idMovimento}", "${data} ${hora}", "compra", "${args.medicamento}", ${totalCp}, "${CONFIG.nomeQuemCuida}", "compra registrada por ${CONFIG.nomeQuemCuida} no Space: ${detalheCaixas}"]]. A quantidade vai como NÚMERO no JSON (sem aspas): gravada como texto, a fórmula do Estoque ignora a compra na soma.`,
             `3. Leia a linha de volta para confirmar que gravou. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}.${saldoMinimoCp !== null ? ` Confira na aba Estoque relida que o saldo de ${args.medicamento} é de pelo menos ${String(saldoMinimoCp).replace(".", ",")} cp; se vier menos, releia a aba Estoque mais uma vez antes de chamar salvarSnapshot. Nunca reaproveite saldo de leitura anterior à compra.` : ""}`,
+            ...(passoRetencao ? [`4. ${passoRetencao}`] : []),
+            `${passoRetencao ? 5 : 4}. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}.${saldoMinimoCp !== null ? ` Confira na aba Estoque relida que o saldo de ${args.medicamento} é de pelo menos ${String(saldoMinimoCp).replace(".", ",")} cp; se vier menos, releia a aba Estoque mais uma vez antes de chamar salvarSnapshot. Nunca reaproveite saldo de leitura anterior à compra.` : ""}`,
             ``,
-            instrucoesLeitura(),
-          ].join("\n"),
+            instrucoesLeitura({
+              incluirMovimentos: retencaoMovimentos.ativa,
+            }),
+          ].join("\n");
+        },
         {
           medicamento: args.medicamento,
           quantidadeCp: totalCp,
           saldoMinimoCp,
+          verificacao: verificacaoRetencaoMovimentos(
+            atual,
+            retencaoMovimentos,
+            saldoMinimoCp !== null
+              ? { [nomeNoEstoque]: saldoMinimoCp }
+              : undefined,
+          ),
         },
       );
       return { ...resultado, totalCp };
@@ -2590,7 +3130,7 @@ export const Actions = {
 
   corrigirSaldo: defineAction({
     description:
-      "Corrige o saldo de um medicamento após nova contagem de quem cuida: acrescenta em Movimentos um ajuste (diferença entre o valor contado e o saldo atual da planilha) para o saldo ficar igual à contagem, e relê a planilha em seguida.",
+      "Corrige o saldo de um medicamento após nova contagem de quem cuida: acrescenta em Movimentos um ajuste (diferença entre o valor contado e o saldo atual da planilha) para o saldo ficar igual à contagem, aplica na mesma gravação a retenção de Movimentos configurada nas Configurações (consolidando o saldo de abertura antes de apagar o que passou do prazo, sem mudar saldo) e relê a planilha em seguida.",
     request: z.object({
       medicamento: z.string().trim().min(1).max(200),
       novoSaldoCp: z.number().min(0).max(100000),
@@ -2602,29 +3142,55 @@ export const Actions = {
       const slug = slugTexto(args.medicamento);
       const idMovimento = `correcao-saldo-${carimbo}-${slug}`;
       const novoTexto = String(args.novoSaldoCp).replace(".", ",");
+      const atual = await lerSnapshot(ctx);
+      const retencaoMovimentos = retencaoDaConfig(
+        atual?.dados.config ?? [],
+      ).movimentos;
+      const nomeNoEstoque =
+        atual?.dados.estoque.find(
+          (e) =>
+            e.medicamento.trim().toLowerCase() ===
+            args.medicamento.trim().toLowerCase(),
+        )?.medicamento.trim() ?? args.medicamento;
       return criarOperacao(
         ctx,
         "correcao-saldo",
         `Corrigir saldo de ${args.medicamento} para ${novoTexto} cp (nova contagem)`,
-        (operacaoId) =>
-          [
+        (operacaoId) => {
+          const passoRetencao = passoConsolidacaoMovimentos(
+            retencaoMovimentos,
+            operacaoId,
+          );
+          return [
             `Corrija o saldo de ${args.medicamento} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). ${CONFIG.nomeQuemCuida} fez uma nova contagem e contou ${novoTexto} cp; o saldo tem que ficar exatamente nesse valor.`,
             ``,
             `1. Leia "Estoque!A1:E100" agora e ache a linha de "${args.medicamento}": o saldo atual é a coluna B dessa linha (número, pode vir com vírgula decimal, ex.: "105,5" = 105.5). Se não achar o medicamento, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `2. Calcule a diferença: ${args.novoSaldoCp} menos o saldo atual lido no passo 1. É essa diferença (positiva se contou mais, negativa se contou menos) que entra em Movimentos, porque o saldo da aba Estoque é a soma das quantidades de Movimentos. Se a diferença for zero, não escreva nada e siga para o passo 4.`,
-            `3. Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número N) e escreva nela, com spreadsheets values update, range "Movimentos!A{N}:G{N}", valueInputOption "RAW", values: [["${idMovimento}", "${data} ${hora}", "correcao de saldo", "${args.medicamento}", <diferença calculada>, "${CONFIG.nomeQuemCuida}", "correção de saldo após nova contagem por ${CONFIG.nomeQuemCuida} no Space: de <saldo atual> cp para ${novoTexto} cp"]]. A diferença vai como NÚMERO no JSON (sem aspas, com ponto decimal se houver fração, e sinal de menos se for negativa): gravada como texto, a fórmula do Estoque ignora o ajuste na soma. NUNCA edite nem apague linhas existentes de Movimentos. Leia a linha de volta e releia a linha de ${args.medicamento} na aba Estoque para confirmar que o saldo ficou ${novoTexto} cp. Se algo falhar ou o saldo não bater, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `4. Releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Estoque relida que o saldo de ${args.medicamento} é ${novoTexto} cp; se vier diferente, releia a aba Estoque mais uma vez antes de chamar salvarSnapshot. Nunca reaproveite saldo de leitura anterior à correção.`,
+            `2. Calcule a diferença: ${args.novoSaldoCp} menos o saldo atual lido no passo 1. É essa diferença (positiva se contou mais, negativa se contou menos) que entra em Movimentos, porque o saldo da aba Estoque é a soma das quantidades de Movimentos. Se a diferença for zero, não escreva o ajuste e siga para o passo 4.`,
+            `3. Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número N) e escreva nela, com spreadsheets values update, range "Movimentos!A{N}:G{N}", valueInputOption "RAW", values: [["${idMovimento}", "${data} ${hora}", "correcao de saldo", "${args.medicamento}", <diferença calculada>, "${CONFIG.nomeQuemCuida}", "correção de saldo após nova contagem por ${CONFIG.nomeQuemCuida} no Space: de <saldo atual> cp para ${novoTexto} cp"]]. A diferença vai como NÚMERO no JSON (sem aspas, com ponto decimal se houver fração, e sinal de menos se for negativa): gravada como texto, a fórmula do Estoque ignora o ajuste na soma. Não edite nem apague linhas existentes de Movimentos fora da retenção do passo seguinte, se houver. Leia a linha de volta e releia a linha de ${args.medicamento} na aba Estoque para confirmar que o saldo ficou ${novoTexto} cp. Se algo falhar ou o saldo não bater, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            ...(passoRetencao ? [`4. ${passoRetencao}`] : []),
+            `${passoRetencao ? 5 : 4}. Releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Estoque relida que o saldo de ${args.medicamento} é ${novoTexto} cp; se vier diferente, releia a aba Estoque mais uma vez antes de chamar salvarSnapshot. Nunca reaproveite saldo de leitura anterior à correção.`,
             ``,
-            instrucoesLeitura(),
-          ].join("\n"),
-        { medicamento: args.medicamento, saldoEsperadoCp: args.novoSaldoCp },
+            instrucoesLeitura({
+              incluirMovimentos: retencaoMovimentos.ativa,
+            }),
+          ].join("\n");
+        },
+        {
+          medicamento: args.medicamento,
+          saldoEsperadoCp: args.novoSaldoCp,
+          verificacao: verificacaoRetencaoMovimentos(
+            atual,
+            retencaoMovimentos,
+            { [nomeNoEstoque]: args.novoSaldoCp },
+          ),
+        },
       );
     },
   }),
 
   encerrarReceita: defineAction({
     description:
-      "Encerra uma receita vencida na planilha (Status vira 'encerrada' e entra linha em Movimentos) e relê a planilha em seguida; dataEmissao/medico identificam qual receita quando há várias do mesmo medicamento.",
+      "Encerra uma receita vencida na planilha (Status vira 'encerrada' e entra linha em Movimentos), aplica na mesma gravação a retenção de Movimentos configurada nas Configurações (consolidando o saldo de abertura antes de apagar o que passou do prazo, sem mudar saldo) e relê a planilha em seguida; dataEmissao/medico identificam qual receita quando há várias do mesmo medicamento.",
     request: z.object({
       medicamento: z.string().trim().min(1).max(200),
       dataEmissao: z.string().trim().max(20).default(""),
@@ -2641,22 +3207,40 @@ export const Actions = {
       ]
         .filter(Boolean)
         .join(", ");
+      const atual = await lerSnapshot(ctx);
+      const retencaoMovimentos = retencaoDaConfig(
+        atual?.dados.config ?? [],
+      ).movimentos;
       return criarOperacao(
         ctx,
         "receita-encerrada",
         `Encerrar receita de ${args.medicamento}${identificacao ? ` (${identificacao})` : ""}`,
-        (operacaoId) =>
-          [
+        (operacaoId) => {
+          const passoRetencao = passoConsolidacaoMovimentos(
+            retencaoMovimentos,
+            operacaoId,
+          );
+          return [
             `Encerre uma receita de ${args.medicamento}${identificacao ? ` (${identificacao})` : ""} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
-            `1. Leia "Receitas!A1:K100" e ache a linha (número R, contando o cabeçalho) do medicamento "${args.medicamento}"${args.dataEmissao ? ` com Data emissão "${args.dataEmissao}"` : ""}${args.medico ? ` e Médico "${args.medico}"` : ""} cujo Status não seja "encerrada". Pode haver outras receitas do mesmo medicamento: encerre só essa linha, não mexa nas outras. Se não houver linha assim (já encerrada), não mude nada e siga para o passo 4.`,
+            `1. Leia "Receitas!A1:K100" e ache a linha (número R, contando o cabeçalho) do medicamento "${args.medicamento}"${args.dataEmissao ? ` com Data emissão "${args.dataEmissao}"` : ""}${args.medico ? ` e Médico "${args.medico}"` : ""} cujo Status não seja "encerrada". Pode haver outras receitas do mesmo medicamento: encerre só essa linha, não mexa nas outras. Se não houver linha assim (já encerrada), não mude nada nas Receitas e siga para o passo 4.`,
             `2. Atualize só a célula de Status dessa linha: spreadsheets values update, range "Receitas!F{R}", valueInputOption "RAW", values: [["encerrada"]]. Não altere nenhuma outra célula da aba Receitas.`,
-            `3. Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número N) e escreva nela (values update, "Movimentos!A{N}:G{N}", RAW): [["${idMovimento}", "${data} ${hora}", "receita encerrada", "${args.medicamento}", "", "${CONFIG.nomeQuemCuida}", "receita vencida encerrada por ${CONFIG.nomeQuemCuida} no Space${identificacao ? ` (${identificacao})` : ""}"]]. NUNCA edite nem apague linhas existentes de Movimentos. Leia de volta para confirmar. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `4. Releia a planilha e chame salvarSnapshot incluindo operacaoId: ${operacaoId}.`,
+            `3. Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número N) e escreva nela (values update, "Movimentos!A{N}:G{N}", RAW): [["${idMovimento}", "${data} ${hora}", "receita encerrada", "${args.medicamento}", "", "${CONFIG.nomeQuemCuida}", "receita vencida encerrada por ${CONFIG.nomeQuemCuida} no Space${identificacao ? ` (${identificacao})` : ""}"]]. Não edite nem apague linhas existentes de Movimentos fora da retenção do passo seguinte, se houver. Leia de volta para confirmar. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            ...(passoRetencao ? [`4. ${passoRetencao}`] : []),
+            `${passoRetencao ? 5 : 4}. Releia a planilha e chame salvarSnapshot incluindo operacaoId: ${operacaoId}.`,
             ``,
-            instrucoesLeitura(),
-          ].join("\n"),
-        { medicamento: args.medicamento },
+            instrucoesLeitura({
+              incluirMovimentos: retencaoMovimentos.ativa,
+            }),
+          ].join("\n");
+        },
+        {
+          medicamento: args.medicamento,
+          verificacao: verificacaoRetencaoMovimentos(
+            atual,
+            retencaoMovimentos,
+          ),
+        },
       );
     },
   }),
@@ -2740,7 +3324,7 @@ export const Actions = {
 
   confirmarReceita: defineAction({
     description:
-      "Depois da confirmação de quem cuida, lança a receita na planilha como uma linha nova da aba Receitas (com médico, segunda via e tipo impressa/digital; pode haver várias receitas do mesmo medicamento), salvando o arquivo na pasta de receitas do Drive quando houver foto/arquivo — sem arquivo, é o lançamento manual. Registra em Movimentos e relê a planilha.",
+      "Depois da confirmação de quem cuida, lança a receita na planilha como uma linha nova da aba Receitas (com médico, segunda via e tipo impressa/digital; pode haver várias receitas do mesmo medicamento), salvando o arquivo na pasta de receitas do Drive quando houver foto/arquivo — sem arquivo, é o lançamento manual. Registra em Movimentos, aplica na mesma gravação a retenção de Movimentos configurada nas Configurações (consolidando o saldo de abertura antes de apagar o que passou do prazo, sem mudar saldo) e relê a planilha.",
     request: z.object({
       medicamento: z.string().trim().min(1).max(200),
       dataEmissao: z
@@ -2843,6 +3427,9 @@ export const Actions = {
       ]
         .filter(Boolean)
         .join(", ");
+      const retencaoMovimentos = retencaoDaConfig(
+        atual?.dados.config ?? [],
+      ).movimentos;
       const resultado = await criarOperacao(
         ctx,
         "receita-lancada",
@@ -2864,8 +3451,13 @@ export const Actions = {
             );
           }
           passos.push(
-            `Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número M) e escreva nela (values update, "Movimentos!A{M}:G{M}", RAW): [["${idMovimento}", "${data} ${hora}", "receita lancada", "${args.medicamento}", "", "${CONFIG.nomeQuemCuida}", "receita ${tipo} emitida em ${args.dataEmissao}, vence em ${venceEm}${args.medico ? `; médico ${args.medico}` : ""}${args.segundaVia ? "; segunda via (já usada, consegue comprar de novo)" : ""}${manual ? "; lançamento manual" : "; arquivo na pasta de receitas do Drive: <webViewLink do arquivo>"}"]]. NUNCA edite nem apague linhas existentes de Movimentos. Leia de volta para confirmar. Se algo falhar nesta etapa, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número M) e escreva nela (values update, "Movimentos!A{M}:G{M}", RAW): [["${idMovimento}", "${data} ${hora}", "receita lancada", "${args.medicamento}", "", "${CONFIG.nomeQuemCuida}", "receita ${tipo} emitida em ${args.dataEmissao}, vence em ${venceEm}${args.medico ? `; médico ${args.medico}` : ""}${args.segundaVia ? "; segunda via (já usada, consegue comprar de novo)" : ""}${manual ? "; lançamento manual" : "; arquivo na pasta de receitas do Drive: <webViewLink do arquivo>"}"]]. Não edite nem apague linhas existentes de Movimentos fora da retenção do passo seguinte, se houver. Leia de volta para confirmar. Se algo falhar nesta etapa, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
           );
+          const passoRetencao = passoConsolidacaoMovimentos(
+            retencaoMovimentos,
+            operacaoId,
+          );
+          if (passoRetencao) passos.push(passoRetencao);
           if (!manual && arquivo) {
             passos.push(
               `Apague o arquivo local ${caminhoLocal} (ele já está no Drive) e chame a ação apagarArquivoPendente deste Space com blobKey "${arquivo.blobKey}" para apagar a cópia pendente.`,
@@ -2881,10 +3473,18 @@ export const Actions = {
             ``,
             ...passos.map((passo, i) => `${i + 1}. ${passo}`),
             ``,
-            instrucoesLeitura(),
+            instrucoesLeitura({
+              incluirMovimentos: retencaoMovimentos.ativa,
+            }),
           ].join("\n");
         },
-        { medicamento: args.medicamento },
+        {
+          medicamento: args.medicamento,
+          verificacao: verificacaoRetencaoMovimentos(
+            atual,
+            retencaoMovimentos,
+          ),
+        },
       );
       return { ...resultado, venceEm };
     },
@@ -2892,7 +3492,7 @@ export const Actions = {
 
   configurarMedicamentoSus: defineAction({
     description:
-      "Grava no cadastro do medicamento (aba Medicações, colunas K-N) se ele é Medicamento SUS (retirar no SUS), de quantos meses é o processo (padrão 6), se a receita do SUS é mensal ou semestral e em que mês o processo atual vence; registra em Movimentos e relê a planilha.",
+      "Grava no cadastro do medicamento (aba Medicações, colunas K-N) se ele é Medicamento SUS (retirar no SUS), de quantos meses é o processo (padrão 6), se a receita do SUS é mensal ou semestral e em que mês o processo atual vence; registra em Movimentos, aplica na mesma gravação a retenção de Movimentos configurada nas Configurações (consolidando o saldo de abertura antes de apagar o que passou do prazo, sem mudar saldo) e relê a planilha.",
     request: z.object({
       medicamento: z.string().trim().min(1).max(200),
       sus: z.boolean(),
@@ -2916,22 +3516,40 @@ export const Actions = {
       const detalhe = args.sus
         ? `${args.medicamento} retirar no SUS: processo de ${args.processoMeses} ${args.processoMeses === 1 ? "mês" : "meses"}, receita ${args.receitaSus}${args.processoVenceEm ? `, processo vence em ${args.processoVenceEm}` : ""}`
         : `${args.medicamento} não retirar no SUS`;
+      const atual = await lerSnapshot(ctx);
+      const retencaoMovimentos = retencaoDaConfig(
+        atual?.dados.config ?? [],
+      ).movimentos;
       return criarOperacao(
         ctx,
         "cadastro-sus",
         `Cadastro SUS: ${detalhe}`,
-        (operacaoId) =>
-          [
+        (operacaoId) => {
+          const passoRetencao = passoConsolidacaoMovimentos(
+            retencaoMovimentos,
+            operacaoId,
+          );
+          return [
             `Atualize o cadastro SUS de ${args.medicamento} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `1. Leia "Medicações!A1:P100" e ache a linha (número R, contando o cabeçalho) do medicamento "${args.medicamento}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare. Se a célula K1 estiver vazia, escreva os cabeçalhos com spreadsheets values update, range "Medicações!K1:N1", valueInputOption "RAW", values: [["SUS", "Processo SUS (meses)", "Receita SUS", "Processo SUS vence em"]].`,
             `2. Escreva só as colunas K-N dessa linha: spreadsheets values update, range "Medicações!K{R}:N{R}", valueInputOption "RAW", values: [${valores}]. Não altere nenhuma outra célula da aba Medicações. Leia a linha de volta para confirmar.`,
-            `3. Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número N) e escreva nela (values update, "Movimentos!A{N}:G{N}", RAW): [["${idMovimento}", "${data} ${hora}", "cadastro sus", "${args.medicamento}", "", "${CONFIG.nomeQuemCuida}", "${detalhe} (cadastro feito por ${CONFIG.nomeQuemCuida} no Space)"]]. NUNCA edite nem apague linhas existentes de Movimentos. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `4. Releia a planilha e chame salvarSnapshot incluindo operacaoId: ${operacaoId}.`,
+            `3. Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número N) e escreva nela (values update, "Movimentos!A{N}:G{N}", RAW): [["${idMovimento}", "${data} ${hora}", "cadastro sus", "${args.medicamento}", "", "${CONFIG.nomeQuemCuida}", "${detalhe} (cadastro feito por ${CONFIG.nomeQuemCuida} no Space)"]]. Não edite nem apague linhas existentes de Movimentos fora da retenção do passo seguinte, se houver. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            ...(passoRetencao ? [`4. ${passoRetencao}`] : []),
+            `${passoRetencao ? 5 : 4}. Releia a planilha e chame salvarSnapshot incluindo operacaoId: ${operacaoId}.`,
             ``,
-            instrucoesLeitura(),
-          ].join("\n"),
-        { medicamento: args.medicamento },
+            instrucoesLeitura({
+              incluirMovimentos: retencaoMovimentos.ativa,
+            }),
+          ].join("\n");
+        },
+        {
+          medicamento: args.medicamento,
+          verificacao: verificacaoRetencaoMovimentos(
+            atual,
+            retencaoMovimentos,
+          ),
+        },
       );
     },
   }),

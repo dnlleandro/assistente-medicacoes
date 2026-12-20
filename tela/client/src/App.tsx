@@ -296,7 +296,8 @@ function ficaComQuemToma(med: Medicacao | undefined): boolean {
 }
 
 // Separações (2.3.0): as marcações da tela Separar medicamentos moram
-// na aba Separações da planilha (só os últimos 7 dias ficam guardados;
+// na aba Separações da planilha (a retenção configurada nas
+// Configurações decide quantos dias ficam guardados — padrão 7 — e
 // cada gravação apaga o que passou disso). Quem entra na separação de
 // um dia: ativo, sem "fica com quem toma", diário todo dia e semanal
 // só no dia da semana dele — a mesma regra da tela Separar. A tela
@@ -2117,6 +2118,110 @@ function configDoBloco(dados: Snapshot, bloco: string): ConfigBloco {
   };
 }
 
+
+// ---- Retenção de registros (2.4.0, manutenção das Configurações,
+// só quem cuida) ----
+// As tabelas que crescem sem parar — Separações, Confirmações e
+// Movimentos — têm interruptor e dias para manter na Config da
+// planilha (chaves "retenção <tabela> ativa" sim/não e "retenção
+// <tabela> dias"). Chave ausente vale o padrão: Separações 7 dias,
+// Confirmações 90 dias, Movimentos 1 dia (só hoje — exclui o dia
+// anterior; 7 mantém a última semana). A leitura tolera grafia um
+// pouco diferente da chave semeada (sem acento, por exemplo), igual
+// ao servidor. A limpeza roda nas gravações de cada tabela e ao
+// salvar aqui; nos Movimentos, o saldo de cada medicamento é
+// consolidado numa linha de saldo de abertura antes de apagar, para
+// o saldo não mudar.
+type TabelaRetencao = "separacoes" | "confirmacoes" | "movimentos";
+interface RetencaoTabela {
+  ativa: boolean;
+  dias: number;
+}
+const RETENCAO_PADRAO: Record<TabelaRetencao, RetencaoTabela> = {
+  separacoes: { ativa: true, dias: 7 },
+  confirmacoes: { ativa: true, dias: 90 },
+  movimentos: { ativa: true, dias: 1 },
+};
+const CHAVES_RETENCAO: Record<
+  TabelaRetencao,
+  { ativa: string; dias: string; token: string }
+> = {
+  separacoes: {
+    ativa: "retenção separações ativa",
+    dias: "retenção separações dias",
+    token: "separac",
+  },
+  confirmacoes: {
+    ativa: "retenção confirmações ativa",
+    dias: "retenção confirmações dias",
+    token: "confirmac",
+  },
+  movimentos: {
+    ativa: "retenção movimentos ativa",
+    dias: "retenção movimentos dias",
+    token: "movimento",
+  },
+};
+
+function normalizarChaveConfig(chave: string): string {
+  return chave
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+function retencaoDaConfig(
+  dados: Snapshot,
+): Record<TabelaRetencao, RetencaoTabela> {
+  const resultado: Record<TabelaRetencao, RetencaoTabela> = {
+    separacoes: { ...RETENCAO_PADRAO.separacoes },
+    confirmacoes: { ...RETENCAO_PADRAO.confirmacoes },
+    movimentos: { ...RETENCAO_PADRAO.movimentos },
+  };
+  const tabelas: TabelaRetencao[] = [
+    "separacoes",
+    "confirmacoes",
+    "movimentos",
+  ];
+  for (const tabela of tabelas) {
+    const chaves = CHAVES_RETENCAO[tabela];
+    const achar = (canonica: string, campo: "ativa" | "dias") =>
+      dados.config.find(
+        (c) =>
+          normalizarChaveConfig(c.chave) ===
+          normalizarChaveConfig(canonica),
+      ) ??
+      dados.config.find((c) => {
+        const chave = normalizarChaveConfig(c.chave);
+        return (
+          chave.includes("retencao") &&
+          chave.includes(chaves.token) &&
+          (campo === "ativa"
+            ? chave.includes("ativa") || chave.includes("ativo")
+            : chave.includes("dia"))
+        );
+      });
+    const linhaAtiva = achar(chaves.ativa, "ativa");
+    if (linhaAtiva && linhaAtiva.valor.trim() !== "") {
+      resultado[tabela].ativa = [
+        "sim",
+        "true",
+        "ativo",
+        "ativa",
+        "ligado",
+      ].includes(linhaAtiva.valor.trim().toLowerCase());
+    }
+    const linhaDias = achar(chaves.dias, "dias");
+    const dias = linhaDias ? numeroPt(linhaDias.valor) : null;
+    if (dias !== null && Number.isFinite(dias)) {
+      resultado[tabela].dias = Math.min(3650, Math.max(1, Math.round(dias)));
+    }
+  }
+  return resultado;
+}
+
 // Bloco sem confirmação configurada não pede confirmação na tela Hoje.
 function confirmacaoAtivaDoBloco(dados: Snapshot, bloco: string): boolean {
   return configDoBloco(dados, bloco).confirmacao;
@@ -2299,6 +2404,86 @@ function Configuracoes({
       ),
     }));
   };
+
+  // Retenção de registros (2.4.0): edição local própria, com o mesmo
+  // padrão dos lembretes — mexer não grava nada, "Salvar e aplicar"
+  // grava as seis chaves e já aplica a limpeza das tabelas ligadas.
+  const retencaoPlanilha = retencaoDaConfig(dados);
+  const [edicaoRetencao, setEdicaoRetencao] =
+    useState<Record<TabelaRetencao, RetencaoTabela>>(retencaoPlanilha);
+  const retencaoAnterior = useRef(retencaoPlanilha);
+  const assinaturaRetencao = JSON.stringify(retencaoPlanilha);
+  useEffect(() => {
+    const anterior = retencaoAnterior.current;
+    retencaoAnterior.current = retencaoPlanilha;
+    setEdicaoRetencao((atual) =>
+      JSON.stringify(atual) === JSON.stringify(anterior)
+        ? retencaoPlanilha
+        : atual,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assinaturaRetencao]);
+  const retencaoAlterada =
+    JSON.stringify(edicaoRetencao) !== assinaturaRetencao;
+  const diasRetencaoValidos = (
+    ["separacoes", "confirmacoes", "movimentos"] as TabelaRetencao[]
+  ).every((tabela) => {
+    const dias = edicaoRetencao[tabela].dias;
+    return Number.isInteger(dias) && dias >= 1 && dias <= 3650;
+  });
+  const [erroRetencao, setErroRetencao] = useState("");
+  const [resultadoRetencao, setResultadoRetencao] = useState<
+    "" | "salvando" | "salvo"
+  >("");
+  const salvandoRetencao = operacoes.some(
+    (op) => op.tipo === "configuracoes-retencao" && op.status === "pendente",
+  );
+  const ultimaOperacaoRetencao = operacoes.find(
+    (op) => op.tipo === "configuracoes-retencao",
+  );
+  const salvarRetencao = useMutation({
+    meta: { skipAutoInvalidate: true },
+    mutationFn: (nova: Record<TabelaRetencao, RetencaoTabela>) =>
+      api.salvarConfiguracaoRetencao({
+        separacoesAtiva: nova.separacoes.ativa,
+        separacoesDias: nova.separacoes.dias,
+        confirmacoesAtiva: nova.confirmacoes.ativa,
+        confirmacoesDias: nova.confirmacoes.dias,
+        movimentosAtiva: nova.movimentos.ativa,
+        movimentosDias: nova.movimentos.dias,
+      }),
+    onSuccess: () => {
+      setErroRetencao("");
+      setResultadoRetencao("salvando");
+      acompanharOperacao();
+    },
+    onError: (e) => {
+      setResultadoRetencao("");
+      setErroRetencao(
+        e instanceof Error
+          ? e.message
+          : "Não consegui salvar a retenção. Tente de novo.",
+      );
+    },
+  });
+  const ocupadoRetencao = salvandoRetencao || salvarRetencao.isPending;
+  useEffect(() => {
+    if (resultadoRetencao !== "salvando" || salvandoRetencao) return;
+    if (ultimaOperacaoRetencao?.status === "concluida" && !retencaoAlterada) {
+      setResultadoRetencao("salvo");
+    } else if (ultimaOperacaoRetencao?.status === "erro") {
+      setResultadoRetencao("");
+      setErroRetencao(
+        ultimaOperacaoRetencao.erro ??
+          "Não consegui salvar na planilha. Suas alterações continuam aqui; tente de novo.",
+      );
+    }
+  }, [
+    resultadoRetencao,
+    salvandoRetencao,
+    ultimaOperacaoRetencao,
+    retencaoAlterada,
+  ]);
 
   const pausaValor = valorConfig(dados, CHAVE_PAUSA_LEMBRETES);
   const pausados = configSimNao(dados, CHAVE_PAUSA_LEMBRETES, false);
@@ -2523,6 +2708,197 @@ function Configuracoes({
           {erro && (
             <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
               {erro}
+            </p>
+          )}
+        </div>
+      </section>
+
+      <section
+        aria-label="Retenção de registros"
+        className="rounded-[var(--radius)] bg-white p-5"
+      >
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-bold">🧹 Manutenção</h2>
+        </div>
+        <div className="mt-1 flex items-center gap-2">
+          <h3 className="text-base font-bold">Retenção de registros</h3>
+          <BotaoInfo titulo="Retenção de registros">
+            <p>
+              Separações, Confirmações e Movimentos são as tabelas que
+              crescem sem parar. Aqui você liga ou desliga a limpeza de
+              cada uma e escolhe <strong>quantos dias manter</strong>{" "}
+              (contando hoje): registro mais antigo que isso sai da
+              planilha na próxima gravação daquela tabela — e também ao
+              salvar aqui, porque o botão é{" "}
+              <strong>Salvar e aplicar</strong>.
+            </p>
+            <p>
+              Padrões: <strong>Separações 7 dias</strong>,{" "}
+              <strong>Confirmações 90 dias</strong> e{" "}
+              <strong>Movimentos 1 dia</strong> — só hoje, exclui o dia
+              anterior. Para manter a última semana de Movimentos,
+              escolha 7. Desligar uma tabela guarda tudo, sem prazo.
+            </p>
+            <p>
+              Nos <strong>Movimentos</strong>, que são o livro do
+              estoque, apagar sem cuidado quebraria o saldo: antes de
+              apagar o que passou do prazo, a soma antiga de cada
+              medicamento vira uma linha de{" "}
+              <strong>saldo de abertura</strong>, e a limpeza só conta
+              como feita com a releitura conferindo os saldos iguais
+              aos de antes. Apagar é definitivo — o que sai não volta
+              pela tela.
+            </p>
+          </BotaoInfo>
+        </div>
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          Quanto tempo cada tabela guarda os registros. Mexer aqui é
+          edição local: nada muda na planilha até salvar.
+        </p>
+
+        <ul className="mt-2 divide-y divide-[var(--border)]">
+          {(
+            [
+              {
+                tabela: "separacoes" as TabelaRetencao,
+                titulo: "Separações",
+                descricao:
+                  "Marcações das caixinhas separadas. Padrão: manter 7 dias.",
+                campos: FIELDS.salvarConfiguracaoRetencao.separacoesDias,
+              },
+              {
+                tabela: "confirmacoes" as TabelaRetencao,
+                titulo: "Confirmações",
+                descricao:
+                  "Registros de tomou/não tomou por bloco. Padrão: manter 90 dias.",
+                campos: FIELDS.salvarConfiguracaoRetencao.confirmacoesDias,
+              },
+              {
+                tabela: "movimentos" as TabelaRetencao,
+                titulo: "Movimentos",
+                descricao:
+                  "Livro do estoque: compras, baixas e ajustes. Padrão: manter 1 dia (só hoje, exclui o dia anterior); 7 mantém a última semana. O saldo é consolidado antes de apagar, para não mudar.",
+                campos: FIELDS.salvarConfiguracaoRetencao.movimentosDias,
+              },
+            ]
+          ).map((item) => {
+            const edicaoTabela = edicaoRetencao[item.tabela];
+            return (
+              <li key={item.tabela} className="py-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="font-semibold">{item.titulo}</p>
+                    <p className="mt-1 text-sm text-[var(--dim)]">
+                      {item.descricao}
+                    </p>
+                    <p className="mt-1 text-sm font-medium">
+                      {edicaoTabela.ativa
+                        ? edicaoTabela.dias === 1
+                          ? "Ligada: mantém só hoje."
+                          : `Ligada: mantém os últimos ${Number.isNaN(edicaoTabela.dias) ? "…" : edicaoTabela.dias} dias.`
+                        : "Desligada: guarda tudo, sem prazo."}
+                    </p>
+                  </div>
+                  <Interruptor
+                    ligado={edicaoTabela.ativa}
+                    rotulo={`Retenção de ${item.titulo}`}
+                    disabled={ocupadoRetencao}
+                    onClick={() => {
+                      setResultadoRetencao("");
+                      setEdicaoRetencao((atual) => ({
+                        ...atual,
+                        [item.tabela]: {
+                          ...atual[item.tabela],
+                          ativa: !atual[item.tabela].ativa,
+                        },
+                      }));
+                    }}
+                  />
+                </div>
+                <label className="mt-3 block text-sm font-medium">
+                  {`Manter por quantos dias — ${item.titulo}`}
+                  <input
+                    {...item.campos}
+                    aria-label={`Manter por quantos dias — ${item.titulo}`}
+                    disabled={ocupadoRetencao || !edicaoTabela.ativa}
+                    value={
+                      Number.isNaN(edicaoTabela.dias) ? "" : edicaoTabela.dias
+                    }
+                    onChange={(e) => {
+                      setResultadoRetencao("");
+                      setEdicaoRetencao((atual) => ({
+                        ...atual,
+                        [item.tabela]: {
+                          ...atual[item.tabela],
+                          dias:
+                            e.target.value === ""
+                              ? NaN
+                              : Number(e.target.value),
+                        },
+                      }));
+                    }}
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
+                  />
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+        {!diasRetencaoValidos && (
+          <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+            Confira os dias: de 1 a 3650 em cada tabela.
+          </p>
+        )}
+        <p
+          className="mt-3 rounded-xl bg-[#fdf3e3] px-3 py-2 text-sm font-semibold text-[#7a4b12]"
+          role="status"
+        >
+          ⚠️ Apagar é definitivo: ao salvar e aplicar, o que estiver
+          fora do prazo sai da planilha. Nos Movimentos, o saldo de
+          abertura é consolidado antes e conferido na releitura, para o
+          saldo não mudar.
+        </p>
+
+        <div className="mt-5 border-t border-[var(--border)] pt-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={
+                ocupadoRetencao || !retencaoAlterada || !diasRetencaoValidos
+              }
+              onClick={() => salvarRetencao.mutate(edicaoRetencao)}
+              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-white disabled:opacity-50"
+            >
+              {ocupadoRetencao
+                ? "Salvando e aplicando…"
+                : "Salvar e aplicar retenção"}
+            </button>
+            {retencaoAlterada && !ocupadoRetencao && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErroRetencao("");
+                  setResultadoRetencao("");
+                  setEdicaoRetencao(retencaoPlanilha);
+                }}
+                className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
+              >
+                Desfazer alterações da retenção
+              </button>
+            )}
+          </div>
+          <p className="mt-2 text-sm font-semibold" aria-live="polite">
+            {ocupadoRetencao
+              ? "Gravando na planilha, aplicando a limpeza e relendo para confirmar… pode levar um minuto."
+              : resultadoRetencao === "salvo" && !retencaoAlterada
+                ? "✅ Salvo e aplicado — conferido na releitura da planilha."
+                : retencaoAlterada
+                  ? "Você tem alterações de retenção não salvas. Nada muda na planilha até salvar."
+                  : "Nenhuma alteração de retenção para salvar."}
+          </p>
+          {erroRetencao && (
+            <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+              {erroRetencao}
             </p>
           )}
         </div>
@@ -3777,8 +4153,9 @@ function MedicamentosCadastrados({
 // medicamento, sem sumir da lista; o progresso conta as marcações
 // possíveis (medicamento × dia). As marcações moram na aba Separações
 // da planilha (2.3.0) — marcar cria o registro do dia+medicamento,
-// desmarcar apaga, e cada gravação apaga os registros com data
-// anterior a 7 dias atrás. Desde a 2.3.1, marcar/desmarcar é edição
+// desmarcar apaga, e cada gravação apaga os registros fora do prazo
+// da retenção configurada (2.4.0; padrão: manter 7 dias). Desde a
+// 2.3.1, marcar/desmarcar é edição
 // local: nada vai para a planilha até o botão Salvar (fixo no rodapé
 // da tela) gravar tudo de uma vez, e "Salvo" só aparece depois que a
 // releitura confirma. Com alterações não salvas, a tela avisa e sair
@@ -3826,6 +4203,7 @@ function SepararMedicamentos({
   controleRef: RefObject<SepararControle | null>;
 }) {
   const agora = agoraSP();
+  const retencaoSeparacoes = retencaoDaConfig(dados).separacoes;
   // Janela de dias mostrada; "Mostrar mais dias" estende sem limite.
   const [quantidadeDias, setQuantidadeDias] = useState(7);
   const dias = useMemo<DiaSeparar[]>(
@@ -4161,8 +4539,25 @@ function SepararMedicamentos({
               grava tudo de uma vez na aba Separações (desmarcar apaga o
               registro) e só mostra <strong>“Salvo”</strong> depois que
               a releitura confirma. Com alterações não salvas, a tela
-              avisa — e sair sem salvar pede confirmação. Só os{" "}
-              <strong>últimos 7 dias</strong> ficam guardados. O
+              avisa — e sair sem salvar pede confirmação.{" "}
+              {retencaoSeparacoes.ativa ? (
+                <>
+                  Só os{" "}
+                  <strong>
+                    últimos {retencaoSeparacoes.dias}{" "}
+                    {retencaoSeparacoes.dias === 1 ? "dia" : "dias"}
+                  </strong>{" "}
+                  ficam guardados (retenção configurável nas
+                  Configurações, na manutenção).
+                </>
+              ) : (
+                <>
+                  A retenção das separações está{" "}
+                  <strong>desligada</strong> nas Configurações: os
+                  registros ficam guardados sem prazo.
+                </>
+              )}{" "}
+              O
               progresso conta as marcações possíveis (medicamento ×
               dia), e a tela <strong>Hoje dos dois lados</strong>{" "}
               mostra até que dia há remédio separado, com aviso quando
@@ -8434,7 +8829,8 @@ function Sobre({
             retrato dela e relê a planilha ao abrir e algumas vezes ao dia. Registrar uma compra,
             lançar uma receita — com foto/arquivo ou manualmente, informando medicamento,
             emissão, médico, se é segunda via e o tipo — ou encerrar uma receita aqui escreve
-            na planilha, sem apagar nada do histórico. Pode haver mais de uma receita do mesmo
+            na planilha, sem apagar nada do histórico fora da retenção de registros
+            configurada na manutenção das Configurações. Pode haver mais de uma receita do mesmo
             medicamento, de médicos diferentes. Receita <strong>impressa</strong> é a que o
             médico prescreve no consultório e precisa levar o papel na hora da compra; receita{" "}
             <strong>digital</strong> é a que o médico envia pelo sistema Memed ou CRM, com o
@@ -8524,8 +8920,9 @@ function Sobre({
             com o bloco destacado em azul-céu e só o checkbox desse
             dia). Marcar e desmarcar é edição local: o botão Salvar,
             fixo no rodapé da tela, grava tudo de uma vez na aba
-            Separações da planilha (desmarcar apaga o registro; só os
-            últimos 7 dias ficam guardados) e só mostra “Salvo” depois
+            Separações da planilha (desmarcar apaga o registro; os
+            registros ficam guardados pelo prazo da retenção) e só
+            mostra “Salvo” depois
             que a releitura confirma; sair da tela com alterações não
             salvas pede confirmação. A tela Hoje dos dois lados mostra até que
             dia há remédio separado completo e avisa, nos dois lados,
@@ -8538,6 +8935,21 @@ function Sobre({
             (Diária, Semanal, Controlado, SUS, Fica com quem toma, Ativo,
             Inativo e os demais selos) tem uma cor própria, sem repetir, e
             a mesma cor em todas as telas.
+          </p>
+          <p>
+            <strong>Retenção de registros:</strong> na manutenção das
+            Configurações (só quem cuida), cada tabela que cresce —
+            Separações, Confirmações e Movimentos — tem interruptor e
+            dias para manter, com edição local e botão “Salvar e
+            aplicar retenção”, que grava na planilha e já aplica a
+            limpeza. Padrões: Separações 7 dias, Confirmações 90 dias
+            e Movimentos 1 dia (só hoje, exclui o dia anterior;
+            escolher 7 mantém a última semana). Depois, a limpeza roda
+            nas gravações de cada tabela. Nos Movimentos, o saldo de
+            cada medicamento é consolidado numa linha de saldo de
+            abertura antes de apagar o que passou do prazo, e a
+            limpeza só conta como feita com a releitura conferindo os
+            saldos iguais — o saldo não muda. Apagar é definitivo.
           </p>
           <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e

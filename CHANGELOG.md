@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0 — 20/12/2026
+
+- Retenção de registros configurável: Separações, Confirmações e
+  Movimentos com consolidação de saldo. Código: 20e9bbf3.
+
 ## 2.3.1 — 20/12/2026
 
 - Separar com botão Salvar e confirmação ao sair sem salvar.
