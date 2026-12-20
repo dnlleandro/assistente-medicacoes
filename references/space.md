@@ -5,25 +5,47 @@ anterior; nunca acrescentar remendo contraditório no fim.
 
 ## Estrutura, de cima para baixo
 
-1. Menus primeiro: barra branca única, cantos pouco arredondados, cinco
-   regiões iguais — ☀️ Hoje, 📦 Estoque, 🧾 Receitas, 🧪 Exames,
-   📝 Lista — com a região inteira da selecionada pintada de rosa claro
-   (#f6c3d4). Uma linha só, sem quebrar.
+1. Menus primeiro: barra única na cor dos cartões do tema, cantos pouco
+   arredondados, cinco regiões iguais — ☀️ Hoje, 📦 Estoque,
+   🧾 Receitas, 🧪 Exames, 📝 Lista — com a região inteira da
+   selecionada pintada na cor de destaque do tema. Uma linha só, sem
+   quebrar.
 2. Abaixo dos menus: à esquerda só o ícone de cruz ✝️ do versículo, sem
-   texto; à direita o botão Atualizar em rosa claro com o horário da
-   última atualização.
+   texto; à direita o botão Atualizar na cor de destaque do tema, com
+   o horário da última atualização.
 3. Logo depois, o bloco de avisos recolhido com contagem, nunca
    escondido.
 4. Conteúdo da aba.
-5. No fim: "Medicações de <nome>", depois "Assistente de Medicações ·
-   versão X.Y.Z · data / idealizado por <cuidador>", botão "Verificar
-   atualização do assistente" e Sobre/Manutenção.
+5. No fim, o rodapé: botões "Temas" (com três bolinhas de cor) e
+   "ℹ️ Sobre este assistente" lado a lado, depois "Assistente de
+   Medicações · versão X.Y.Z · código · data / idealizado por
+   <cuidador>" e o botão "Verificar atualização do assistente".
+   Tocar em Temas abre o painel expansível de temas abaixo do
+   rodapé; tocar de novo ou em Fechar recolhe.
 
 Sem girassol em lugar nenhum da tela. Ícone do Space: comprimido 💊,
-o mesmo nos dois lados. Fundo rosa bem claro, cartões brancos grandes
-arredondados, fonte sem serifa, texto marrom escuro, rosa forte
-(#c2185b) só em número principal e data de destaque, nunca preenchendo
-botão ou aba. Selos em rosa claro com texto escuro.
+o mesmo nos dois lados.
+
+## Temas
+
+- Botão Temas no rodapé de todas as telas, ao lado do Sobre. O painel
+  oferece Cor (Rosa, Lavanda, Menta, Céu, Areia, Noite escuro), Fonte
+  (Arredondada, Moderna, Elegante, Acessível) e Tamanho do texto
+  (Normal, Grande), com a nota "A escolha vale neste aparelho e
+  aplica na hora." Aplica ao tocar e fica salvo neste aparelho: cada
+  lado escolhe o seu, sem escrever na planilha.
+- Sem escolha salva no aparelho, vale o tema escolhido na instalação
+  (`temaInicial` da configuração); sem ele, o padrão do papel: quem
+  toma, Rosa + Arredondada + texto Grande; quem cuida, Areia +
+  Arredondada + texto Normal. Na instalação, cada lado escolhe o seu
+  tema na sua própria instalação, com o padrão do papel
+  pré-selecionado.
+- Cartões grandes arredondados na cor de superfície do tema; a cor
+  forte do tema marca número principal, data de destaque e botões
+  principais. As cores semânticas das tags (Diária, Semanal,
+  Controlado, SUS etc.) e o significado dos alertas não mudam com o
+  tema, inclusive no Noite. O cartão da Lista e a imagem
+  compartilhada continuam no rosa de sempre, fora do tema.
 
 ## Aba Hoje
 
@@ -68,12 +90,46 @@ botão ou aba. Selos em rosa claro com texto escuro.
 - Exame: médico, data da solicitação, lista, preparo, validade padrão
   30 dias ajustável, status pendente até realizado/cancelado, resultado
   em PDF anexável.
+- Receitas: listagem agrupada por medicamento, recolhida por padrão
+  como em Exames — recolhido mostra o nome do medicamento e as tags
+  (situação, SUS, Impressa/Digital, Segunda via); tocar expande as
+  receitas dele. Encerradas em bloco separado "Receitas encerradas",
+  também recolhido, no fim da aba. Tags com primeira letra maiúscula
+  em todas as telas.
 - Salvar escreve na planilha e só confirma depois de reler.
 
 ## Lista
 
 - Salvar, WhatsApp e E-mail usam a mesma imagem gerada, exatamente com
-  a apresentação da aba Lista. Nunca texto.
+  a apresentação do cartão da Lista. Nunca texto. O cartão e a imagem
+  ficam sempre no rosa, fonte e tamanho padrão, mesmo com outro tema
+  escolhido na tela.
+
+## Configurações, retenção de registros e backup da planilha
+
+- Configurações só para quem cuida: notificação de confirmação,
+  lembretes/confirmações por bloco e, na manutenção, a seção
+  "Retenção de registros" — interruptor e dias para manter de
+  Separações (padrão 7), Confirmações (padrão 90) e Movimentos
+  (padrão 1, só hoje, exclui o dia anterior; 7 mantém a última
+  semana). Edição local com "Salvar e aplicar retenção", que grava
+  as chaves na Config e já aplica a limpeza; depois ela roda nas
+  gravações de cada tabela. Nos Movimentos, saldo de abertura
+  consolidado antes de apagar e saldos conferidos iguais na
+  releitura. Quem toma não vê a seção e o servidor recusa.
+- Na mesma área, a seção "Backup da planilha" (só quem cuida):
+  interruptor do backup automático (padrão desligado), frequência
+  Diário, Semanal ou Mensal (padrão Semanal) e dias para manter
+  (padrão 30), edição local com "Salvar e aplicar backup" gravando
+  as chaves na Config; botão "Fazer backup agora" copia a planilha
+  inteira para a pasta do projeto no Drive com a data no nome
+  (backup manual), mesmo com o automático desligado. Ao fazer um
+  backup, os automáticos mais antigos que os dias configurados vão
+  para a lixeira do Drive; manual nunca é apagado nessa limpeza. O
+  automático é executado pela rotina de quem cuida chamando
+  fazerBackupPlanilha com automatico=true quando vence, e a data
+  dele fica na chave "último backup automático". O Sobre não tem
+  mais a antiga manutenção de exportar o projeto em JSON.
 
 ## Dados e atualização
 

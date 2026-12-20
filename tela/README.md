@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.6.0
+# Código-fonte de referência da tela — skill 2.7.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -7,8 +7,10 @@ instalações. Não reescrever a tela a partir de especificação em texto.
 ## Configuração (únicos arquivos editados na instalação)
 
 - `server/src/config-publica.ts` — papel (`"quem-cuida"` ou
-  `"quem-toma"`, escolhido na instalação), título e nomes. Versão e
-  código de conferência vêm da versão publicada; não editar.
+  `"quem-toma"`, escolhido na instalação), título, nomes e
+  `temaInicial` (o tema escolhido na instalação desta conta; na
+  referência sanitizada, `null`). Versão e código de conferência vêm
+  da versão publicada; não editar.
   - Acima dos menus, os dois lados mostram "Quem cuida: <nome> - Quem
     toma: <nome>", com o lado de quem usa a tela em destaque (negrito).
     Título só "Medicações", sem nome de pessoa; os nomes de quem cuida
@@ -254,11 +256,36 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     letra maiúscula (Impressa, Digital, Comprar, A conferir,
     Próximo, Vence em 5d, Encerrada, Realizado, Cancelada etc.),
     inclusive valor vindo da planilha (status, frequência).
+  - Temas (2.7.0): botão "Temas" (três bolinhas de cor) no rodapé de
+    todas as telas, ao lado de "ℹ️ Sobre este assistente", acima da
+    linha de versão/crédito. Tocar abre o painel expansível abaixo
+    do rodapé com Cor (Rosa, Lavanda, Menta, Céu, Areia, Noite
+    escuro), Fonte (Arredondada, Moderna, Elegante, Acessível) e
+    Tamanho do texto (Normal, Grande), a nota "A escolha vale neste
+    aparelho e aplica na hora." e botão Fechar. A escolha aplica ao
+    tocar e fica salva no aparelho (localStorage, chave versionada,
+    valores validados): cada lado tem o seu tema, sem escrever na
+    planilha. Sem escolha salva, vale o `temaInicial` da
+    configuração — gravado pelo instalador com a escolha feita na
+    instalação, em cada lado na sua própria instalação (do zero ou
+    com link; ninguém escolhe pelo outro) — e, sem ele (instalação
+    antiga atualizada com a configuração preservada), o padrão do
+    papel: quem toma, Rosa + Arredondada + texto Grande; quem cuida,
+    Areia + Arredondada + texto Normal. As paletas, fontes e a escala
+    do texto Grande (sobrescreve as variáveis `--text-*`) moram no
+    `client/src/theme.css`, acionadas por `data-tema`/`data-fonte`/
+    `data-tamanho` no `<html>`. Cores semânticas das tags não mudam
+    com o tema; alerta, aviso e sucesso têm variável por tema para
+    manter significado e contraste inclusive no Noite (cartões,
+    campos e botões usam as variáveis do tema; botão sobre a cor
+    forte usa a variável de texto sobre ela). O cartão da Lista fica
+    fixo no rosa, fonte e tamanho padrão: a imagem compartilhada
+    (Salvar/WhatsApp/E-mail) não muda com o tema.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `ca19757b`
+## Código de conferência do fonte: `f8a73f78`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

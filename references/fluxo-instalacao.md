@@ -109,14 +109,39 @@ Perguntar um a um, todos desligados por padrão:
 - Resumo semanal para o cuidador.
 - Registro de dor diária e alongamento em dia sem dor.
 
-## Passo 8 — Space
+## Passo 8 — Tema da tela
+
+Vale nos dois modos (do zero e com link) e para cada lado, na sua
+própria instalação: quem cuida escolhe o tema da tela dele e quem
+toma escolhe o da tela dela — ninguém escolhe pelo outro, e a
+escolha de um lado não muda a do outro.
+
+Apresentar as opções com o padrão do papel já pré-selecionado, para
+ela só confirmar ou trocar:
+
+- **Cor**: Rosa, Lavanda, Menta, Céu, Areia ou Noite (escuro).
+  Padrão: quem toma, Rosa; quem cuida, Areia.
+- **Fonte**: Arredondada, Moderna, Elegante ou Acessível.
+  Padrão dos dois lados: Arredondada.
+- **Tamanho do texto**: Normal ou Grande.
+  Padrão: quem toma, Grande; quem cuida, Normal.
+
+Gravar a escolha em `temaInicial` da configuração da instalação
+(`server/src/config-publica.ts` da tela). É a escolha inicial deste
+aparelho: depois, a pessoa troca quando quiser no botão Temas do
+rodapé da tela, e a troca fica salva no aparelho, sem escrever na
+planilha.
+
+## Passo 9 — Space
 
 Criar o Space pela especificação em `space.md`, com o nome da pessoa,
-apontando para a planilha validada. Mostrar a tela Hoje preenchida e
-conferir com ela: blocos do dia, avisos recolhidos, estoque ordenado pelo
-que acaba primeiro.
+apontando para a planilha validada. Na primeira abertura, conferir
+que a tela abriu no tema escolhido no passo 8 (cor, fonte e tamanho
+do texto). Mostrar a tela Hoje preenchida e conferir com ela:
+blocos do dia, avisos recolhidos, estoque ordenado pelo que acaba
+primeiro.
 
-## Passo 9 — Rotinas
+## Passo 10 — Rotinas
 
 Ligar por último, uma a uma, dizendo o que cada uma faz e quando:
 
@@ -125,14 +150,16 @@ Ligar por último, uma a uma, dizendo o que cada uma faz e quando:
 - Atualização do retrato do Space.
 - Alertas do passo 6.
 
-## Passo 10 — Teste e resumo final
+## Passo 11 — Teste e resumo final
 
 1. Teste reversível: registrar uma compra fictícia pequena e corrigir o
    saldo de volta, ou simular sem escrever quando o modo for com link.
 2. Conferir que o estoque recalculou e que o Space mostra o mesmo número.
 3. Resumo final em linguagem simples: o que ficou ligado, o que ficou
-   desligado, quem recebe o quê, como pausar, como desfazer, e qual é a
-   primeira entrada real a conferir juntos.
+   desligado, quem recebe o quê, como pausar, como desfazer, qual é a
+   primeira entrada real a conferir juntos e qual tema ficou escolhido
+   nesta instalação — lembrando que dá para trocar depois no botão
+   Temas do rodapé da tela.
 
 ## Papel: quem cuida / quem toma (1.3.0)
 

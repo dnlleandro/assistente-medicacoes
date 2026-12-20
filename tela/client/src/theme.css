@@ -22,6 +22,15 @@
   --text-5xl--line-height: 52px;
 }
 
+/* Temas (2.7.0): cor, fonte e tamanho do texto escolhidos no botão
+   Temas do rodapé, salvos neste aparelho (localStorage) — cada lado
+   escolhe o seu, sem escrever na planilha. A tela grava os atributos
+   data-tema / data-fonte / data-tamanho no <html> e estas variáveis
+   fazem o resto. As cores semânticas das tags (Diária, Semanal,
+   Controlado, SUS etc., definidas no App.tsx) NÃO mudam com o tema;
+   alerta, aviso e sucesso têm variável própria por tema para manter
+   significado e contraste inclusive no Noite. A imagem da Lista
+   (canvas) continua no rosa de sempre, fora do tema. */
 :root {
   color-scheme: light;
   --bg: #fdeef3;
@@ -32,7 +41,15 @@
   --accent: #f9c5d5;
   --accent-strong: #c2436f;
   --on-accent: #5c1f36;
+  --on-strong: #ffffff;
+  --alerta-bg: #fde8e8;
+  --alerta-border: #f0b4b4;
+  --alerta-text: #a33b3b;
+  --aviso-bg: #fdf3e3;
+  --aviso-text: #7a4b12;
+  --ok-text: #2e7d4f;
   --radius: 16px;
+  --font-ui: ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface);
   --space-muted: var(--dim);
@@ -40,14 +57,132 @@
   --space-accent: var(--accent);
 }
 
+html[data-tema="lavanda"] {
+  --bg: #f1eafd;
+  --surface: #ffffff;
+  --text: #342a4a;
+  --dim: #776a94;
+  --border: #ddd0f5;
+  --accent: #d8c7f7;
+  --accent-strong: #6d4bb0;
+  --on-accent: #2e1a52;
+}
+
+html[data-tema="menta"] {
+  --bg: #e6f6ef;
+  --surface: #ffffff;
+  --text: #213d32;
+  --dim: #5f7f71;
+  --border: #c8e9d8;
+  --accent: #b7e6cf;
+  --accent-strong: #1e7a55;
+  --on-accent: #0d3d2a;
+}
+
+html[data-tema="ceu"] {
+  --bg: #e8f2fd;
+  --surface: #ffffff;
+  --text: #24384d;
+  --dim: #63798d;
+  --border: #c9def5;
+  --accent: #bcd9f8;
+  --accent-strong: #2563a8;
+  --on-accent: #12365e;
+}
+
+html[data-tema="areia"] {
+  --bg: #faf1e3;
+  --surface: #fffdf8;
+  --text: #453723;
+  --dim: #8a7558;
+  --border: #ecdcc0;
+  --accent: #f3ddba;
+  --accent-strong: #9a6414;
+  --on-accent: #4a2f05;
+}
+
+html[data-tema="noite"] {
+  color-scheme: dark;
+  --bg: #17141f;
+  --surface: #241f31;
+  --text: #f4effa;
+  --dim: #b8abc9;
+  --border: #3a3150;
+  --accent: #4b3a6e;
+  --accent-strong: #c4a7f5;
+  --on-accent: #ffffff;
+  /* No Noite o strong é claro: texto sobre ele é escuro. */
+  --on-strong: #241335;
+  --alerta-bg: #3d2230;
+  --alerta-border: #7a3b4f;
+  --alerta-text: #f3b8c6;
+  --aviso-bg: #3a2f1c;
+  --aviso-text: #f0d29a;
+  --ok-text: #7fd6a4;
+}
+
+html[data-fonte="moderna"] {
+  --font-ui: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html[data-fonte="elegante"] {
+  --font-ui: Georgia, "Times New Roman", serif;
+}
+
+html[data-fonte="acessivel"] {
+  --font-ui: Verdana, Geneva, system-ui, sans-serif;
+}
+
+/* Texto Grande: sobrescreve a escala --text-* inteira (as utilidades
+   text-* do Tailwind leem estas variáveis), não só o contêiner. */
+html[data-tamanho="grande"] {
+  --text-xs: 14px;
+  --text-xs--line-height: 19px;
+  --text-sm: 16px;
+  --text-sm--line-height: 23px;
+  --text-base: 18px;
+  --text-base--line-height: 27px;
+  --text-lg: 20px;
+  --text-lg--line-height: 30px;
+  --text-xl: 22px;
+  --text-xl--line-height: 32px;
+  --text-2xl: 27px;
+  --text-2xl--line-height: 36px;
+  --text-3xl: 34px;
+  --text-3xl--line-height: 41px;
+  --text-4xl: 40px;
+  --text-4xl--line-height: 45px;
+  --text-5xl: 54px;
+  --text-5xl--line-height: 58px;
+}
+
 body {
-  font-family: ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-ui);
   background: var(--bg);
   color: var(--text);
+}
+
+html[data-fonte="acessivel"] body {
+  letter-spacing: 0.01em;
 }
 
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
     min-height: 2.25rem;
+  }
+
+  /* Campos acompanham o tema (no Noite, fundo escuro e texto claro);
+     classes próprias de cada campo continuam valendo por cima. */
+  input, select, textarea {
+    background-color: var(--surface);
+    color: var(--text);
+  }
+
+  input::placeholder, textarea::placeholder {
+    color: var(--dim);
+  }
+
+  input[type="checkbox"], input[type="radio"] {
+    accent-color: var(--accent-strong);
   }
 }

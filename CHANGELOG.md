@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.7.0 — 20/12/2026
+
+- **Temas na tela**: botão Temas no rodapé, ao lado do Sobre, para
+  escolher a cor (Rosa, Lavanda, Menta, Céu, Areia ou Noite), a fonte
+  (Arredondada, Moderna, Elegante ou Acessível) e o tamanho do texto
+  (Normal ou Grande). Aplica na hora e fica salvo neste aparelho —
+  cada um escolhe o seu, sem mexer na planilha.
+- Quem toma começa no Rosa com texto Grande; quem cuida começa no
+  Areia com texto Normal. Na instalação, cada um escolhe o seu tema,
+  já com o padrão do papel pré-selecionado.
+- As cores das etiquetas e dos alertas continuam as mesmas em
+  qualquer tema, e a imagem da Lista continua no rosa de sempre.
+  Código: f8a73f78.
+
 ## 2.6.0 — 20/12/2026
 
 - Receitas recolhidas por medicamento, encerradas em bloco separado,

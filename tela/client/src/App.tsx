@@ -3,6 +3,7 @@ useEffect,
 useMemo,
 useRef,
 useState,
+type CSSProperties,
 type ReactNode,
 type RefObject,
 } from "react";
@@ -38,6 +39,230 @@ type Aba =
 const PAPEL = CONFIG_PUBLICA.papel;
 const QUEM_CUIDA = PAPEL === "quem-cuida";
 const FUSO = CONFIG_PUBLICA.fuso;
+
+// Temas (2.7.0): cor, fonte e tamanho do texto escolhidos no botão
+// Temas do rodapé, salvos neste aparelho — cada lado escolhe o seu,
+// sem escrever na planilha e sem um lado sobrescrever o outro. Sem
+// escolha salva neste aparelho, vale o temaInicial gravado na
+// configuração da instalação (a escolha feita na instalação); sem
+// ele (instalação antiga atualizada, configuração preservada), vale
+// o padrão do papel: quem toma Rosa + Arredondada + texto Grande,
+// quem cuida Areia + Arredondada + texto Normal. As paletas e fontes
+// moram no theme.css (data-tema/data-fonte/data-tamanho no <html>);
+// aqui ficam só os nomes, a validação e o painel. Cores semânticas
+// das tags não mudam com o tema, e o cartão da Lista (que vira a
+// imagem compartilhada) continua no rosa de sempre.
+type TemaCor = "rosa" | "lavanda" | "menta" | "ceu" | "areia" | "noite";
+type TemaFonte = "arredondada" | "moderna" | "elegante" | "acessivel";
+type TemaTamanho = "normal" | "grande";
+
+interface EscolhaTema {
+  cor: TemaCor;
+  fonte: TemaFonte;
+  tamanho: TemaTamanho;
+}
+
+const TEMAS_COR: { id: TemaCor; nome: string; bolinhas: [string, string, string] }[] = [
+  { id: "rosa", nome: "Rosa", bolinhas: ["#fdeef3", "#f9c5d5", "#c2436f"] },
+  { id: "lavanda", nome: "Lavanda", bolinhas: ["#f1eafd", "#d8c7f7", "#6d4bb0"] },
+  { id: "menta", nome: "Menta", bolinhas: ["#e6f6ef", "#b7e6cf", "#1e7a55"] },
+  { id: "ceu", nome: "Céu", bolinhas: ["#e8f2fd", "#bcd9f8", "#2563a8"] },
+  { id: "areia", nome: "Areia", bolinhas: ["#faf1e3", "#f3ddba", "#9a6414"] },
+  { id: "noite", nome: "Noite", bolinhas: ["#17141f", "#4b3a6e", "#c4a7f5"] },
+];
+
+const TEMAS_FONTE: { id: TemaFonte; nome: string; familia: string }[] = [
+  {
+    id: "arredondada",
+    nome: "Arredondada",
+    familia: 'ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif',
+  },
+  {
+    id: "moderna",
+    nome: "Moderna",
+    familia: 'system-ui, -apple-system, "Segoe UI", sans-serif',
+  },
+  { id: "elegante", nome: "Elegante", familia: 'Georgia, "Times New Roman", serif' },
+  {
+    id: "acessivel",
+    nome: "Acessível",
+    familia: "Verdana, Geneva, system-ui, sans-serif",
+  },
+];
+
+const TEMA_PADRAO_POR_PAPEL: EscolhaTema = QUEM_CUIDA
+  ? { cor: "areia", fonte: "arredondada", tamanho: "normal" }
+  : { cor: "rosa", fonte: "arredondada", tamanho: "grande" };
+
+const TEMA_CHAVE = "assistente-medicacoes:tema:v1";
+
+// Valor vindo de fora (localStorage ou configuração preservada de
+// instalação antiga, que pode não ter temaInicial): cada campo só
+// vale se for uma opção conhecida; o resto cai para a base.
+function normalizarEscolhaTema(
+  valor: unknown,
+  base: EscolhaTema,
+): EscolhaTema | null {
+  if (!valor || typeof valor !== "object") return null;
+  const v = valor as Record<string, unknown>;
+  return {
+    cor: TEMAS_COR.some((t) => t.id === v.cor) ? (v.cor as TemaCor) : base.cor,
+    fonte: TEMAS_FONTE.some((f) => f.id === v.fonte)
+      ? (v.fonte as TemaFonte)
+      : base.fonte,
+    tamanho:
+      v.tamanho === "normal" || v.tamanho === "grande"
+        ? v.tamanho
+        : base.tamanho,
+  };
+}
+
+function escolhaTemaInicial(): EscolhaTema {
+  const daInstalacao = normalizarEscolhaTema(
+    (CONFIG_PUBLICA as { temaInicial?: unknown }).temaInicial,
+    TEMA_PADRAO_POR_PAPEL,
+  );
+  const base = daInstalacao ?? TEMA_PADRAO_POR_PAPEL;
+  try {
+    const salvo = window.localStorage.getItem(TEMA_CHAVE);
+    if (salvo) {
+      const escolha = normalizarEscolhaTema(JSON.parse(salvo), base);
+      if (escolha) return escolha;
+    }
+  } catch {
+    // armazenamento indisponível ou valor estragado: vale a base
+  }
+  return base;
+}
+
+function aplicarTema(escolha: EscolhaTema) {
+  const raiz = document.documentElement;
+  raiz.dataset.tema = escolha.cor;
+  raiz.dataset.fonte = escolha.fonte;
+  raiz.dataset.tamanho = escolha.tamanho;
+}
+
+function guardarEscolhaTema(escolha: EscolhaTema) {
+  try {
+    window.localStorage.setItem(TEMA_CHAVE, JSON.stringify(escolha));
+  } catch {
+    // sem armazenamento, a escolha vale só nesta abertura
+  }
+}
+
+function BolinhasTema({ cores }: { cores: [string, string, string] }) {
+  return (
+    <span aria-hidden="true" className="inline-flex gap-[3px]">
+      {cores.map((cor) => (
+        <span
+          key={cor}
+          className="h-3 w-3 rounded-full border border-black/20"
+          style={{ background: cor }}
+        />
+      ))}
+    </span>
+  );
+}
+
+// Painel expansível do botão Temas do rodapé: aplica na hora e salva
+// neste aparelho a cada toque; Fechar recolhe.
+function PainelTemas({
+  escolha,
+  aoEscolher,
+  fechar,
+}: {
+  escolha: EscolhaTema;
+  aoEscolher: (nova: EscolhaTema) => void;
+  fechar: () => void;
+}) {
+  const classeOpcao = (selecionada: boolean) =>
+    `min-h-11 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-left text-sm text-[var(--text)] ${
+      selecionada
+        ? "font-extrabold ring-2 ring-[var(--accent-strong)]"
+        : "font-medium"
+    }`;
+  const nomeCor = TEMAS_COR.find((t) => t.id === escolha.cor)?.nome ?? "";
+  const nomeFonte = TEMAS_FONTE.find((f) => f.id === escolha.fonte)?.nome ?? "";
+  return (
+    <section
+      aria-label="Temas"
+      className="mx-auto mt-4 max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-5 text-left"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-lg font-bold">Temas</h2>
+        <button
+          type="button"
+          onClick={fechar}
+          className="rounded-full border border-[var(--border)] px-4 py-1.5 text-sm font-bold"
+        >
+          Fechar
+        </button>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        A escolha vale neste aparelho e aplica na hora.
+      </p>
+
+      <p className="mt-4 mb-2 text-sm font-extrabold">Cor</p>
+      <div className="grid grid-cols-3 gap-2">
+        {TEMAS_COR.map((tema) => (
+          <button
+            key={tema.id}
+            type="button"
+            aria-pressed={escolha.cor === tema.id}
+            onClick={() => aoEscolher({ ...escolha, cor: tema.id })}
+            className={classeOpcao(escolha.cor === tema.id)}
+          >
+            <BolinhasTema cores={tema.bolinhas} />
+            <span className="mt-1.5 block">{tema.nome}</span>
+          </button>
+        ))}
+      </div>
+
+      <p className="mt-4 mb-2 text-sm font-extrabold">Fonte</p>
+      <div className="grid grid-cols-2 gap-2">
+        {TEMAS_FONTE.map((fonte) => (
+          <button
+            key={fonte.id}
+            type="button"
+            aria-pressed={escolha.fonte === fonte.id}
+            onClick={() => aoEscolher({ ...escolha, fonte: fonte.id })}
+            className={classeOpcao(escolha.fonte === fonte.id)}
+            style={{ fontFamily: fonte.familia }}
+          >
+            {fonte.nome}
+            <span className="mt-0.5 block text-base">Medicações · 08:00</span>
+          </button>
+        ))}
+      </div>
+
+      <p className="mt-4 mb-2 text-sm font-extrabold">Tamanho do texto</p>
+      <div className="flex gap-2">
+        {(
+          [
+            ["normal", "Normal"],
+            ["grande", "Grande"],
+          ] as [TemaTamanho, string][]
+        ).map(([id, nome]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={escolha.tamanho === id}
+            onClick={() => aoEscolher({ ...escolha, tamanho: id })}
+            className={`${classeOpcao(escolha.tamanho === id)} flex-1 text-center`}
+          >
+            {nome}
+          </button>
+        ))}
+      </div>
+
+      <p className="mt-4 text-sm text-[var(--dim)]" aria-live="polite">
+        Escolhido: {nomeCor} · fonte {nomeFonte} · texto{" "}
+        {escolha.tamanho === "grande" ? "grande" : "normal"}
+      </p>
+    </section>
+  );
+}
+
 const DIAS_SEMANA = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
 
 function numeroPt(valor: string): number | null {
@@ -617,7 +842,7 @@ function BotaoVersiculo() {
         type="button"
         onClick={() => setAberto(true)}
         aria-label="Abrir o versículo do dia"
-        className="rounded-full bg-white px-3.5 py-2 text-lg leading-none shadow-sm ring-1 ring-[var(--border)]"
+        className="rounded-full bg-[var(--surface)] px-3.5 py-2 text-lg leading-none shadow-sm ring-1 ring-[var(--border)]"
       >
         <span aria-hidden="true">✝️</span>
       </button>
@@ -630,7 +855,7 @@ function BotaoVersiculo() {
           onClick={() => setAberto(false)}
         >
           <div
-            className="w-full max-w-md rounded-[var(--radius)] bg-white p-6 text-center shadow-xl"
+            className="w-full max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <p className="text-3xl" aria-hidden="true">✝️</p>
@@ -675,7 +900,7 @@ function BotaoInfo({ titulo, children }: { titulo: string; children: ReactNode }
           onClick={() => setAberto(false)}
         >
           <div
-            className="w-full max-w-md rounded-[var(--radius)] bg-white p-6 shadow-xl"
+            className="w-full max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-6 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <p className="text-lg font-bold">{titulo}</p>
@@ -765,6 +990,19 @@ export function App() {
   const [inicial] = useState(abaGuardada);
   const [aba, setAba] = useState<Aba>(inicial.aba);
   const [sobreAberto, setSobreAberto] = useState(false);
+  // Tema deste aparelho: aplicado já na primeira pintura (sem piscar
+  // no padrão) e reaplicado a cada escolha no painel do rodapé.
+  const [tema, setTema] = useState<EscolhaTema>(() => {
+    const inicial = escolhaTemaInicial();
+    aplicarTema(inicial);
+    return inicial;
+  });
+  const [temasAberto, setTemasAberto] = useState(false);
+  const escolherTema = (nova: EscolhaTema) => {
+    setTema(nova);
+    aplicarTema(nova);
+    guardarEscolhaTema(nova);
+  };
   const scrollRestaurado = useRef(false);
 
   // Guarda aba + rolagem ao trocar de aba, ao rolar e de minuto em minuto
@@ -1039,7 +1277,7 @@ export function App() {
             região dela, sem botões soltos arredondados. */}
         <nav
           aria-label="Abas"
-          className="mt-4 mb-3 grid grid-cols-5 overflow-hidden rounded-[var(--radius)] bg-white"
+          className="mt-4 mb-3 grid grid-cols-5 overflow-hidden rounded-[var(--radius)] bg-[var(--surface)]"
         >
           {(
             [
@@ -1060,7 +1298,7 @@ export function App() {
               } ${
                 aba === id
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-white text-[var(--dim)]"
+                  : "bg-[var(--surface)] text-[var(--dim)]"
               }`}
             >
               <span aria-hidden="true">{icone}</span>
@@ -1083,7 +1321,7 @@ export function App() {
               className={`rounded-full px-4 py-1.5 text-sm font-bold ${
                 aba === "separar"
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-white text-[var(--dim)]"
+                  : "bg-[var(--surface)] text-[var(--dim)]"
               }`}
             >
               🧺 Separar
@@ -1095,7 +1333,7 @@ export function App() {
               className={`rounded-full px-4 py-1.5 text-sm font-bold ${
                 aba === "medicamentos"
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-white text-[var(--dim)]"
+                  : "bg-[var(--surface)] text-[var(--dim)]"
               }`}
             >
               💊 Medicações
@@ -1107,7 +1345,7 @@ export function App() {
               className={`rounded-full px-4 py-1.5 text-sm font-bold ${
                 aba === "configuracoes"
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "bg-white text-[var(--dim)]"
+                  : "bg-[var(--surface)] text-[var(--dim)]"
               }`}
             >
               ⚙️ Configurações
@@ -1136,13 +1374,13 @@ export function App() {
           </div>
         </div>
         {status?.error && dados && (
-            <p className="mb-3 text-sm text-[#a33b3b]">
+            <p className="mb-3 text-sm text-[var(--alerta-text)]">
               Não consegui reler a planilha agora; mostrando os dados de {atualizadoAs}. Toque em
               Atualizar para tentar de novo.
             </p>
           )}
           {pendentes.map((op) => (
-            <p key={op.id} className="mb-3 rounded-xl bg-white px-3 py-2 text-sm font-medium">
+            <p key={op.id} className="mb-3 rounded-xl bg-[var(--surface)] px-3 py-2 text-sm font-medium">
               ⏳{" "}
               {op.tipo === "exame-arquivo" || op.tipo === "infusao-agenda"
                 ? `${op.detalhe}…`
@@ -1150,7 +1388,7 @@ export function App() {
             </p>
           ))}
           {ultimaFalha && pendentes.length === 0 && (
-            <div className="mb-3 rounded-xl bg-white px-3 py-2 text-sm text-[#a33b3b]">
+            <div className="mb-3 rounded-xl bg-[var(--surface)] px-3 py-2 text-sm text-[var(--alerta-text)]">
               {ultimaFalha.tipo === "exame-arquivo" ? (
                 <>
                   <p>
@@ -1177,7 +1415,7 @@ export function App() {
             </div>
         )}
         {avisoAssistente && (
-          <div className="mb-3 rounded-xl bg-white px-3 py-2 text-sm font-medium" aria-live="polite">
+          <div className="mb-3 rounded-xl bg-[var(--surface)] px-3 py-2 text-sm font-medium" aria-live="polite">
             <p>
               {avisoAssistente.travada
                 ? `⚠️ Atualização do assistente sem progresso desde ${formatarDesde(avisoAssistente.atualizadoEm)} (horário de São Paulo) — retomando sozinha ou encerrando com o motivo, veja no rodapé.`
@@ -1205,7 +1443,7 @@ export function App() {
         {carregando && <p className="py-10 text-center text-[var(--dim)]">Carregando…</p>}
 
         {!carregando && !dados && (
-          <section className="rounded-[var(--radius)] bg-white p-6 text-center">
+          <section className="rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
             <p className="text-lg font-semibold">Ainda não consegui ler a planilha</p>
             <p className="mt-2 text-sm text-[var(--dim)]">
               {status?.running
@@ -1278,19 +1516,39 @@ export function App() {
         )}
 
         <footer className="pt-8 pb-safe text-center">
-          <button
-            type="button"
-            onClick={() => setSobreAberto(true)}
-            className="rounded-full bg-white px-5 py-2.5 font-semibold"
-          >
-            ℹ️ Sobre este assistente
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              aria-expanded={temasAberto}
+              onClick={() => setTemasAberto((aberto) => !aberto)}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--surface)] px-5 py-2.5 font-semibold ${
+                temasAberto ? "ring-2 ring-[var(--accent-strong)]" : ""
+              }`}
+            >
+              <BolinhasTema cores={["#f9c5d5", "#b7e6cf", "#bcd9f8"]} />
+              Temas
+            </button>
+            <button
+              type="button"
+              onClick={() => setSobreAberto(true)}
+              className="min-h-11 rounded-full bg-[var(--surface)] px-5 py-2.5 font-semibold"
+            >
+              ℹ️ Sobre este assistente
+            </button>
+          </div>
           <p className="mt-3 text-sm text-[var(--dim)]">
             Assistente de Medicações · versão {CONFIG_PUBLICA.versao} · código{" "}
             {CONFIG_PUBLICA.codigoFonte} · {CONFIG_PUBLICA.dataVersao}
             <br />
             idealizado por {CONFIG_PUBLICA.nomeQuemCuida}
           </p>
+          {temasAberto && (
+            <PainelTemas
+              escolha={tema}
+              aoEscolher={escolherTema}
+              fechar={() => setTemasAberto(false)}
+            />
+          )}
           <AtualizacaoAssistente />
         </footer>
       </main>
@@ -1302,7 +1560,7 @@ export function App() {
           aria-modal="true"
           aria-label="Alterações não salvas na tela Separar"
         >
-          <div className="w-full max-w-sm rounded-[var(--radius)] bg-white p-5">
+          <div className="w-full max-w-sm rounded-[var(--radius)] bg-[var(--surface)] p-5">
             <h2 className="text-lg font-bold">⚠️ Alterações não salvas</h2>
             <p className="mt-2 text-sm text-[var(--dim)]">
               Você marcou medicamentos na tela Separar e ainda não salvou.
@@ -1323,7 +1581,7 @@ export function App() {
                   // o botão Salvar aparecem para tentar de novo.
                   if (salvou) setAba(destino);
                 }}
-                className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-white disabled:opacity-50"
+                className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-[var(--on-strong)] disabled:opacity-50"
               >
                 {salvandoParaSair ? "Salvando…" : "Salvar e sair"}
               </button>
@@ -1336,7 +1594,7 @@ export function App() {
                   setSaidaSepararPendente(null);
                   setAba(destino);
                 }}
-                className="rounded-full bg-[var(--bg)] px-5 py-2.5 font-bold text-[#a33b3b] disabled:opacity-50"
+                className="rounded-full bg-[var(--bg)] px-5 py-2.5 font-bold text-[var(--alerta-text)] disabled:opacity-50"
               >
                 Descartar e sair
               </button>
@@ -1616,8 +1874,8 @@ function Hoje({
           aria-label="Remédio separado"
           className={`rounded-[var(--radius)] p-5 ${
             separacaoAmanha.completo
-              ? "bg-white"
-              : "bg-[#fde8e8] ring-1 ring-[#f0b4b4]"
+              ? "bg-[var(--surface)]"
+              : "bg-[var(--alerta-bg)] ring-1 ring-[var(--alerta-border)]"
           }`}
         >
           <p className="font-bold">
@@ -1630,7 +1888,7 @@ function Hoje({
           </p>
           {!separacaoAmanha.completo && (
             <>
-              <p className="mt-1 font-bold text-[#a33b3b]" aria-live="polite">
+              <p className="mt-1 font-bold text-[var(--alerta-text)]" aria-live="polite">
                 ⚠️ Amanhã o remédio ainda não está separado
                 {separacaoAmanha.feitos > 0
                   ? ` — faltam ${separacaoAmanha.total - separacaoAmanha.feitos} de ${separacaoAmanha.total} medicamentos`
@@ -1653,7 +1911,7 @@ function Hoje({
       {/* Avisos logo depois da linha da cruz e do Atualizar, agrupados
           por tipo em ordem fixa, recolhidos com a contagem (1.2.4). */}
       {totalAvisos > 0 && (
-        <section aria-label="Avisos" className="rounded-[var(--radius)] bg-white p-5">
+        <section aria-label="Avisos" className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
           <h2 className="text-lg font-bold">⚠️ Avisos ({totalAvisos})</h2>
           {gruposAvisos.map((grupo) => {
             const aberto = gruposAbertos.has(grupo.chave);
@@ -1687,7 +1945,7 @@ function Hoje({
                           className="flex justify-between gap-3"
                         >
                           <span>{aviso.titulo}</span>
-                          <span className="text-right font-bold text-[#a33b3b]">
+                          <span className="text-right font-bold text-[var(--alerta-text)]">
                             {aviso.detalhe}
                           </span>
                         </li>
@@ -1708,7 +1966,7 @@ function Hoje({
         </section>
       )}
 
-      <section className="rounded-[var(--radius)] bg-white p-5">
+      <section className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <p className="text-sm font-medium text-[var(--dim)] first-letter:uppercase">{agora.rotuloData}</p>
         {proximoBloco ? (
           <>
@@ -1749,7 +2007,7 @@ function Hoje({
       <InfusaoCard infusao={infusao} acompanharOperacao={acompanharOperacao} />
 
       {semanalHoje.length > 0 && (
-        <section className="rounded-[var(--radius)] bg-white p-5">
+        <section className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
           <h2 className="text-lg font-bold">Semanal de hoje</h2>
           {semanalHoje.map((s) => {
             const confirmado = horarioConfirmado(s.horario);
@@ -1810,7 +2068,7 @@ function Hoje({
           return (
             <article
               key={bloco.horario}
-              className={`rounded-[var(--radius)] bg-white p-5 ${
+              className={`rounded-[var(--radius)] bg-[var(--surface)] p-5 ${
                 ehProximo ? "ring-2 ring-[var(--accent)]" : ""
               }`}
             >
@@ -1856,7 +2114,7 @@ function Hoje({
               return (
                 <article
                   key={bloco.horario}
-                  className="rounded-[var(--radius)] bg-white px-5 py-3"
+                  className="rounded-[var(--radius)] bg-[var(--surface)] px-5 py-3"
                 >
                   <h2>
                     <button
@@ -1986,11 +2244,11 @@ function ConfirmarBloco({
             aria-label="Observação (opcional)"
             value={observacao}
             onChange={(e) => setObservacao(e.target.value)}
-            className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)]"
+            className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)]"
           />
         </label>
         {erro && (
-          <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+          <p className="mt-2 text-sm text-[var(--alerta-text)]" role="alert">
             {erro}
           </p>
         )}
@@ -2012,7 +2270,7 @@ function ConfirmarBloco({
               setConferindo(null);
               setErro("");
             }}
-            className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] disabled:opacity-50"
+            className="rounded-full bg-[var(--surface)] px-4 py-2 font-semibold text-[var(--dim)] disabled:opacity-50"
           >
             Cancelar
           </button>
@@ -2024,7 +2282,7 @@ function ConfirmarBloco({
   return (
     <div className="mt-3">
       {naoTomouRegistrado && (
-        <p className="mb-2 text-sm font-medium text-[#a33b3b]">
+        <p className="mb-2 text-sm font-medium text-[var(--alerta-text)]">
           Registrado como não tomou hoje. Se tomar depois, confirme aqui.
         </p>
       )}
@@ -2040,7 +2298,7 @@ function ConfirmarBloco({
           <button
             type="button"
             onClick={() => setConferindo("não tomou")}
-            className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
+            className="rounded-full bg-[var(--surface)] px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
           >
             Não tomou
           </button>
@@ -2338,7 +2596,7 @@ function Interruptor({
     >
       <span
         aria-hidden="true"
-        className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
+        className={`absolute top-1 h-6 w-6 rounded-full bg-[var(--surface)] shadow transition-all ${
           ligado ? "left-7" : "left-1"
         }`}
       />
@@ -2743,14 +3001,14 @@ function Configuracoes({
             [chave]: e.target.value === "" ? NaN : Number(e.target.value),
           }));
         }}
-        className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
+        className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
       />
     </label>
   );
 
   return (
     <div className="space-y-4">
-      <section aria-label="Configurações" className="rounded-[var(--radius)] bg-white p-5">
+      <section aria-label="Configurações" className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <h2 className="text-lg font-bold">⚙️ Configurações</h2>
         <div className="mt-4 flex items-start justify-between gap-4">
           <div>
@@ -2793,7 +3051,7 @@ function Configuracoes({
 
       <section
         aria-label="Lembretes e confirmações por bloco"
-        className="rounded-[var(--radius)] bg-white p-5"
+        className="rounded-[var(--radius)] bg-[var(--surface)] p-5"
       >
         <div className="flex items-center gap-2">
           <h2 className="text-lg font-bold">Lembretes e confirmações</h2>
@@ -2816,7 +3074,7 @@ function Configuracoes({
 
         {pausados ? (
           <p
-            className="mt-3 rounded-xl bg-[#fdf3e3] px-3 py-2 text-sm font-semibold text-[#7a4b12]"
+            className="mt-3 rounded-xl bg-[var(--aviso-bg)] px-3 py-2 text-sm font-semibold text-[var(--aviso-text)]"
             role="status"
           >
             ⏸️ Lembretes pausados por {CONFIG_PUBLICA.nomeQuemToma}
@@ -2896,7 +3154,7 @@ function Configuracoes({
             FIELDS.salvarConfiguracaoLembretes.retornosMaximos,
           )}
           {!temposValidos && (
-            <p className="text-sm text-[#a33b3b]" role="alert">
+            <p className="text-sm text-[var(--alerta-text)]" role="alert">
               Confira os tempos: aviso de 5 a 1440 minutos, retorno de 1 a
               180 minutos e retornos de 0 a 10.
             </p>
@@ -2909,7 +3167,7 @@ function Configuracoes({
               type="button"
               disabled={ocupado || !alterado || !temposValidos}
               onClick={() => salvar.mutate(edicao)}
-              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-white disabled:opacity-50"
+              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-[var(--on-strong)] disabled:opacity-50"
             >
               {ocupado ? "Salvando e aplicando…" : "Salvar e aplicar"}
             </button>
@@ -2921,7 +3179,7 @@ function Configuracoes({
                   setResultado("");
                   setEdicao(daPlanilha);
                 }}
-                className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
+                className="rounded-full bg-[var(--surface)] px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
               >
                 Desfazer alterações
               </button>
@@ -2937,7 +3195,7 @@ function Configuracoes({
                   : "Nenhuma alteração para salvar."}
           </p>
           {erro && (
-            <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+            <p className="mt-2 text-sm text-[var(--alerta-text)]" role="alert">
               {erro}
             </p>
           )}
@@ -2946,7 +3204,7 @@ function Configuracoes({
 
       <section
         aria-label="Retenção de registros"
-        className="rounded-[var(--radius)] bg-white p-5"
+        className="rounded-[var(--radius)] bg-[var(--surface)] p-5"
       >
         <div className="flex items-center gap-2">
           <h2 className="text-lg font-bold">🧹 Manutenção</h2>
@@ -3068,7 +3326,7 @@ function Configuracoes({
                         },
                       }));
                     }}
-                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
                   />
                 </label>
               </li>
@@ -3076,12 +3334,12 @@ function Configuracoes({
           })}
         </ul>
         {!diasRetencaoValidos && (
-          <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+          <p className="mt-2 text-sm text-[var(--alerta-text)]" role="alert">
             Confira os dias: de 1 a 3650 em cada tabela.
           </p>
         )}
         <p
-          className="mt-3 rounded-xl bg-[#fdf3e3] px-3 py-2 text-sm font-semibold text-[#7a4b12]"
+          className="mt-3 rounded-xl bg-[var(--aviso-bg)] px-3 py-2 text-sm font-semibold text-[var(--aviso-text)]"
           role="status"
         >
           ⚠️ Apagar é definitivo: ao salvar e aplicar, o que estiver
@@ -3098,7 +3356,7 @@ function Configuracoes({
                 ocupadoRetencao || !retencaoAlterada || !diasRetencaoValidos
               }
               onClick={() => salvarRetencao.mutate(edicaoRetencao)}
-              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-white disabled:opacity-50"
+              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-[var(--on-strong)] disabled:opacity-50"
             >
               {ocupadoRetencao
                 ? "Salvando e aplicando…"
@@ -3112,7 +3370,7 @@ function Configuracoes({
                   setResultadoRetencao("");
                   setEdicaoRetencao(retencaoPlanilha);
                 }}
-                className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
+                className="rounded-full bg-[var(--surface)] px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
               >
                 Desfazer alterações da retenção
               </button>
@@ -3128,7 +3386,7 @@ function Configuracoes({
                   : "Nenhuma alteração de retenção para salvar."}
           </p>
           {erroRetencao && (
-            <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+            <p className="mt-2 text-sm text-[var(--alerta-text)]" role="alert">
               {erroRetencao}
             </p>
           )}
@@ -3137,7 +3395,7 @@ function Configuracoes({
 
       <section
         aria-label="Backup da planilha"
-        className="rounded-[var(--radius)] bg-white p-5"
+        className="rounded-[var(--radius)] bg-[var(--surface)] p-5"
       >
         <div className="flex items-center gap-2">
           <h2 className="text-lg font-bold">💾 Backup da planilha</h2>
@@ -3244,8 +3502,8 @@ function Configuracoes({
                 }}
                 className={`rounded-full px-5 py-2.5 font-bold disabled:opacity-50 ${
                   edicaoBackup.frequencia === opcao.valor
-                    ? "bg-[var(--accent-strong)] text-white"
-                    : "bg-white text-[var(--dim)] ring-1 ring-[var(--border)]"
+                    ? "bg-[var(--accent-strong)] text-[var(--on-strong)]"
+                    : "bg-[var(--surface)] text-[var(--dim)] ring-1 ring-[var(--border)]"
                 }`}
               >
                 {opcao.rotulo}
@@ -3279,11 +3537,11 @@ function Configuracoes({
                   e.target.value === "" ? NaN : Number(e.target.value),
               }));
             }}
-            className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
+            className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
           />
         </label>
         {!diasBackupValidos && (
-          <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+          <p className="mt-2 text-sm text-[var(--alerta-text)]" role="alert">
             Confira os dias: de 1 a 3650.
           </p>
         )}
@@ -3302,7 +3560,7 @@ function Configuracoes({
               type="button"
               disabled={ocupadoBackup || !backupAlterado || !diasBackupValidos}
               onClick={() => salvarBackup.mutate(edicaoBackup)}
-              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-white disabled:opacity-50"
+              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-[var(--on-strong)] disabled:opacity-50"
             >
               {ocupadoBackup
                 ? "Salvando e aplicando…"
@@ -3316,7 +3574,7 @@ function Configuracoes({
                   setResultadoBackup("");
                   setEdicaoBackup(backupPlanilha);
                 }}
-                className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
+                className="rounded-full bg-[var(--surface)] px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
               >
                 Desfazer alterações do backup
               </button>
@@ -3354,19 +3612,19 @@ function Configuracoes({
                 : ""}
           </p>
           {erroBackup && (
-            <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+            <p className="mt-2 text-sm text-[var(--alerta-text)]" role="alert">
               {erroBackup}
             </p>
           )}
           {erroBackupAgora && (
-            <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+            <p className="mt-2 text-sm text-[var(--alerta-text)]" role="alert">
               {erroBackupAgora}
             </p>
           )}
         </div>
       </section>
 
-      <section className="rounded-[var(--radius)] bg-white p-5">
+      <section className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <h2 className="text-lg font-bold">Confirmações de hoje</h2>
         {confirmacoesHoje.length > 0 ? (
           <ul className="mt-2 space-y-1">
@@ -3829,7 +4087,7 @@ function FormularioMedicacao({
   }
 
   const classeInput =
-    "mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5 disabled:opacity-50";
+    "mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 disabled:opacity-50";
   const escolhaSimNao = (
     rotulo: string,
     valor: boolean | null,
@@ -3877,7 +4135,7 @@ function FormularioMedicacao({
       className={
         medExistente
           ? "rounded-xl bg-[var(--bg)] p-4"
-          : "rounded-[var(--radius)] bg-white p-5"
+          : "rounded-[var(--radius)] bg-[var(--surface)] p-5"
       }
     >
       {medExistente ? (
@@ -3889,7 +4147,7 @@ function FormularioMedicacao({
             type="button"
             disabled={ocupado}
             onClick={aoCancelar}
-            className="rounded-full bg-white px-4 py-2 font-bold text-[var(--dim)] disabled:opacity-50"
+            className="rounded-full bg-[var(--surface)] px-4 py-2 font-bold text-[var(--dim)] disabled:opacity-50"
           >
             Cancelar
           </button>
@@ -3911,7 +4169,7 @@ function FormularioMedicacao({
         </button>
       )}
       {!expandido && sucesso && (
-        <p className="mt-2 text-sm font-medium text-[#2e7d4f]" aria-live="polite">
+        <p className="mt-2 text-sm font-medium text-[var(--ok-text)]" aria-live="polite">
           {sucesso}
         </p>
       )}
@@ -3944,7 +4202,7 @@ function FormularioMedicacao({
               </p>
             )}
             {duplicado && (
-              <p className="mt-1.5 text-sm font-medium text-[#a33b3b]" role="alert">
+              <p className="mt-1.5 text-sm font-medium text-[var(--alerta-text)]" role="alert">
                 ⚠️ Já existe “{duplicado.medicamento}” no cadastro — salvar
                 não grava de novo. Se for outra dose do mesmo medicamento,
                 inclua a dose no nome para diferenciar.
@@ -4106,7 +4364,7 @@ function FormularioMedicacao({
                 SUS.
               </p>
               {iniciais.intervaloIrregular && (
-                <p className="font-medium text-[#a33b3b]" role="alert">
+                <p className="font-medium text-[var(--alerta-text)]" role="alert">
                   ⚠️ Os horários atuais não têm intervalo regular: informe o
                   intervalo e o horário de início e confira os horários
                   recalculados antes de salvar.
@@ -4161,12 +4419,12 @@ function FormularioMedicacao({
             </div>
           )}
           {erro && (
-            <p className="text-sm font-medium text-[#a33b3b]" role="alert">
+            <p className="text-sm font-medium text-[var(--alerta-text)]" role="alert">
               {erro}
             </p>
           )}
           {sucesso && (
-            <p className="text-sm font-medium text-[#2e7d4f]" aria-live="polite">
+            <p className="text-sm font-medium text-[var(--ok-text)]" aria-live="polite">
               {sucesso}
             </p>
           )}
@@ -4303,8 +4561,8 @@ function MedicamentoItem({
       }
       className={`rounded-[var(--radius)] p-5 ${
         avisoReceita
-          ? "bg-[#fde8e8] ring-1 ring-[#f0b4b4]"
-          : "bg-white"
+          ? "bg-[var(--alerta-bg)] ring-1 ring-[var(--alerta-border)]"
+          : "bg-[var(--surface)]"
       } ${ativo ? "" : "opacity-90"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -4318,7 +4576,7 @@ function MedicamentoItem({
         <SeloFicaComQuemToma med={med} />
       </div>
       {avisoReceita && (
-        <p className="mt-2 text-sm font-bold text-[#a33b3b]">
+        <p className="mt-2 text-sm font-bold text-[var(--alerta-text)]">
           {avisoReceita}
         </p>
       )}
@@ -4372,7 +4630,7 @@ function MedicamentoItem({
                 setEditando(false);
                 setErro("");
               }}
-              className="rounded-full bg-[#fde8e8] px-4 py-2.5 font-bold text-[#a33b3b] disabled:opacity-50"
+              className="rounded-full bg-[var(--alerta-bg)] px-4 py-2.5 font-bold text-[var(--alerta-text)] disabled:opacity-50"
             >
               Excluir
             </button>
@@ -4381,7 +4639,7 @@ function MedicamentoItem({
       </div>
 
       {confirmacao === "excluir" && (
-        <div className="mt-3 rounded-xl bg-[#fde8e8] p-4" role="alert">
+        <div className="mt-3 rounded-xl bg-[var(--alerta-bg)] p-4" role="alert">
           <p className="text-sm">
             Excluir definitivamente <strong>{med.medicamento}</strong>?
             Apaga a linha do cadastro na planilha e não dá para desfazer
@@ -4403,7 +4661,7 @@ function MedicamentoItem({
               type="button"
               disabled={ocupado}
               onClick={() => setConfirmacao(null)}
-              className="rounded-full bg-white px-4 py-2.5 font-bold text-[var(--dim)] disabled:opacity-50"
+              className="rounded-full bg-[var(--surface)] px-4 py-2.5 font-bold text-[var(--dim)] disabled:opacity-50"
             >
               Cancelar
             </button>
@@ -4411,7 +4669,7 @@ function MedicamentoItem({
         </div>
       )}
       {erro && (
-        <p className="mt-3 text-sm font-medium text-[#a33b3b]" role="alert">
+        <p className="mt-3 text-sm font-medium text-[var(--alerta-text)]" role="alert">
           {erro}
         </p>
       )}
@@ -4461,7 +4719,7 @@ function MedicamentosCadastrados({
     <div className="space-y-4">
       <section
         aria-label="Medicações"
-        className="rounded-[var(--radius)] bg-white p-5"
+        className="rounded-[var(--radius)] bg-[var(--surface)] p-5"
       >
         <div className="flex items-center gap-2">
           <h2 className="text-lg font-bold">💊 Medicações</h2>
@@ -4521,7 +4779,7 @@ function MedicamentosCadastrados({
         </p>
         {mensagem && (
           <p
-            className="mt-2 text-sm font-medium text-[#2e7d4f]"
+            className="mt-2 text-sm font-medium text-[var(--ok-text)]"
             aria-live="polite"
           >
             {mensagem}
@@ -4551,7 +4809,7 @@ function MedicamentosCadastrados({
 
       {inativos.length > 0 && (
         <section aria-label="Medicamentos inativos" className="space-y-4">
-          <div className="rounded-[var(--radius)] bg-white p-5">
+          <div className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
             <button
               type="button"
               aria-expanded={inativosExpandidos}
@@ -4967,7 +5225,7 @@ function SepararMedicamentos({
     <div className="space-y-4">
       <section
         aria-label="Separar medicamentos"
-        className="rounded-[var(--radius)] bg-white p-5"
+        className="rounded-[var(--radius)] bg-[var(--surface)] p-5"
       >
         <div className="flex items-center gap-2">
           <h2 className="text-lg font-bold">🧺 Separar medicamentos</h2>
@@ -5127,19 +5385,19 @@ function SepararMedicamentos({
           </p>
         )}
         {!salvando && temNaoSalvas && !erroGravacao && (
-          <p className="mt-2 text-sm font-bold text-[#a33b3b]" aria-live="polite">
+          <p className="mt-2 text-sm font-bold text-[var(--alerta-text)]" aria-live="polite">
             ⚠️ {pendentes.length} alteraç{pendentes.length === 1 ? "ão" : "ões"}{" "}
             não salva{pendentes.length === 1 ? "" : "s"} — toque em Salvar
             para gravar na planilha.
           </p>
         )}
         {!salvando && salvo && !temNaoSalvas && (
-          <p className="mt-2 text-sm font-bold text-[#3f7a1e]" aria-live="polite">
+          <p className="mt-2 text-sm font-bold text-[var(--ok-text)]" aria-live="polite">
             ✅ Salvo na planilha.
           </p>
         )}
         {erroGravacao && (
-          <p className="mt-2 text-sm font-bold text-[#a33b3b]" aria-live="polite">
+          <p className="mt-2 text-sm font-bold text-[var(--alerta-text)]" aria-live="polite">
             ⚠️ {erroGravacao} As marcações continuam aqui na tela; toque em
             Salvar para tentar de novo.
           </p>
@@ -5207,10 +5465,10 @@ function SepararMedicamentos({
               .join(", ")}
             className={`rounded-[var(--radius)] p-5 ${
               avisoReceita
-                ? `bg-[#fde8e8] ${item.semanal ? "ring-2 ring-[#38bdf8]" : "ring-1 ring-[#f0b4b4]"}`
+                ? `bg-[var(--alerta-bg)] ${item.semanal ? "ring-2 ring-[#38bdf8]" : "ring-1 ring-[var(--alerta-border)]"}`
                 : item.semanal
                   ? "bg-[#e0f2fe] ring-1 ring-[#7dd3fc]"
-                  : "bg-white"
+                  : "bg-[var(--surface)]"
             }`}
           >
             <div className="flex items-start gap-3">
@@ -5237,7 +5495,7 @@ function SepararMedicamentos({
                   </p>
                 )}
                 {avisoReceita && (
-                  <p className="mt-1.5 text-sm font-bold text-[#a33b3b]">
+                  <p className="mt-1.5 text-sm font-bold text-[var(--alerta-text)]">
                     {avisoReceita}
                   </p>
                 )}
@@ -5312,17 +5570,17 @@ function SepararMedicamentos({
       {/* Salvar fixo (2.3.1): as marcações são edição local até aqui;
           o botão grava tudo de uma vez na aba Separações e só mostra
           "Salvo" depois que a releitura confirma. */}
-      <div className="sticky bottom-safe-offset-4 z-10 flex items-center justify-between gap-3 rounded-[var(--radius)] bg-white p-3 shadow-lg ring-1 ring-[var(--border)]">
+      <div className="sticky bottom-safe-offset-4 z-10 flex items-center justify-between gap-3 rounded-[var(--radius)] bg-[var(--surface)] p-3 shadow-lg ring-1 ring-[var(--border)]">
         <p className="min-w-0 text-sm font-bold" aria-live="polite">
           {salvando ? (
             <span className="text-[var(--dim)]">⏳ Salvando na planilha…</span>
           ) : temNaoSalvas ? (
-            <span className="text-[#a33b3b]">
+            <span className="text-[var(--alerta-text)]">
               ⚠️ {pendentes.length} alteraç{pendentes.length === 1 ? "ão" : "ões"}{" "}
               não salva{pendentes.length === 1 ? "" : "s"}
             </span>
           ) : salvo ? (
-            <span className="text-[#3f7a1e]">✅ Salvo</span>
+            <span className="text-[var(--ok-text)]">✅ Salvo</span>
           ) : (
             <span className="text-[var(--dim)]">Tudo salvo</span>
           )}
@@ -5331,7 +5589,7 @@ function SepararMedicamentos({
           type="button"
           disabled={salvando || !temNaoSalvas}
           onClick={() => void salvar()}
-          className="shrink-0 rounded-full bg-[var(--accent-strong)] px-6 py-2.5 font-bold text-white disabled:opacity-40"
+          className="shrink-0 rounded-full bg-[var(--accent-strong)] px-6 py-2.5 font-bold text-[var(--on-strong)] disabled:opacity-40"
         >
           {salvando ? "Salvando…" : "Salvar"}
         </button>
@@ -5474,7 +5732,7 @@ function InfusaoCard({
 
   if (!config) {
     return (
-      <section aria-label="Infusão" className="rounded-[var(--radius)] bg-white p-5">
+      <section aria-label="Infusão" className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <h2 className="text-lg font-bold">💉 Infusão (imunobiológico)</h2>
         <p className="mt-1 text-sm text-[var(--dim)]">
           Cadastro da infusão ainda não carregado. Toque em Atualizar.
@@ -5554,12 +5812,12 @@ function InfusaoCard({
   }
 
   const classeInput =
-    "mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5";
+    "mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5";
 
   return (
     <section
       aria-label="Infusão de imunobiológico"
-      className={`rounded-[var(--radius)] bg-white p-5 ${
+      className={`rounded-[var(--radius)] bg-[var(--surface)] p-5 ${
         atrasada
           ? "ring-2 ring-[#a33b3b]"
           : perto
@@ -5582,7 +5840,7 @@ function InfusaoCard({
             {dataReferencia ? (
               <>
                 <strong
-                  className={atrasada ? "text-[#a33b3b]" : "text-[var(--accent-strong)]"}
+                  className={atrasada ? "text-[var(--alerta-text)]" : "text-[var(--accent-strong)]"}
                 >
                   {proxima ? "Próxima" : "Próxima estimada"}:{" "}
                   {rotuloDataLonga(paraISO(dataReferencia))}
@@ -5590,14 +5848,14 @@ function InfusaoCard({
                   {rotuloDias})
                 </strong>
                 {atrasada && (
-                  <span className="block text-sm font-medium text-[#a33b3b]">
+                  <span className="block text-sm font-medium text-[var(--alerta-text)]">
                     Já passou da data: consulte a agenda ou atualize a próxima
                     data aqui.
                   </span>
                 )}
               </>
             ) : (
-              <strong className="text-[#a33b3b]">
+              <strong className="text-[var(--alerta-text)]">
                 Sem próxima infusão marcada — informar a data da agenda.
               </strong>
             )}
@@ -5609,12 +5867,12 @@ function InfusaoCard({
       </button>
 
       {sucesso && (
-        <p className="mt-2 text-sm font-medium text-[#2e7d4f]" aria-live="polite">
+        <p className="mt-2 text-sm font-medium text-[var(--ok-text)]" aria-live="polite">
           {sucesso}
         </p>
       )}
       {erro && (
-        <p className="mt-2 text-sm font-medium text-[#a33b3b]" aria-live="polite">
+        <p className="mt-2 text-sm font-medium text-[var(--alerta-text)]" aria-live="polite">
           {erro}
         </p>
       )}
@@ -5906,7 +6164,7 @@ function Estoque({
     <div className="space-y-4">
       {!somenteLeitura && (
         <>
-      <section className="rounded-[var(--radius)] bg-white p-5">
+      <section className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <button
           type="button"
           aria-expanded={expandido}
@@ -5928,7 +6186,7 @@ function Estoque({
                 id="compra-medicamento"
                 value={medicamento}
                 onChange={(e) => setMedicamento(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
               >
                 <option value="">Escolher…</option>
                 {dados.medicacoes
@@ -5951,7 +6209,7 @@ function Estoque({
                   value={caixas}
                   onChange={(e) => setCaixas(e.target.value)}
                   placeholder="Ex.: 3"
-                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                 />
               </div>
               <div>
@@ -5964,7 +6222,7 @@ function Estoque({
                   value={cpPorCaixa}
                   onChange={(e) => setCpPorCaixa(e.target.value)}
                   placeholder="Ex.: 30"
-                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                 />
               </div>
               <div className="rounded-xl bg-[var(--bg)] px-3 py-2.5 text-center">
@@ -5974,8 +6232,8 @@ function Estoque({
                 </p>
               </div>
             </div>
-            {erroForm && <p className="text-sm font-medium text-[#a33b3b]">{erroForm}</p>}
-            {sucesso && <p className="text-sm font-medium text-[#2e7d4f]">{sucesso}</p>}
+            {erroForm && <p className="text-sm font-medium text-[var(--alerta-text)]">{erroForm}</p>}
+            {sucesso && <p className="text-sm font-medium text-[var(--ok-text)]">{sucesso}</p>}
             <button
               type="submit"
               disabled={compra.isPending}
@@ -5986,11 +6244,11 @@ function Estoque({
           </form>
         )}
         {!expandido && sucesso && (
-          <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucesso}</p>
+          <p className="mt-2 text-sm font-medium text-[var(--ok-text)]">{sucesso}</p>
         )}
       </section>
 
-      <section className="rounded-[var(--radius)] bg-white p-5">
+      <section className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <button
           type="button"
           aria-expanded={corrigirExpandido}
@@ -6017,7 +6275,7 @@ function Estoque({
                 id="correcao-medicamento"
                 value={medCorrecao}
                 onChange={(e) => setMedCorrecao(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
               >
                 <option value="">Escolher…</option>
                 {corrigiveis.map((item) => (
@@ -6042,7 +6300,7 @@ function Estoque({
                   value={novoSaldo}
                   onChange={(e) => setNovoSaldo(e.target.value)}
                   placeholder="Ex.: 42"
-                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                 />
               </div>
               <div className="rounded-xl bg-[var(--bg)] px-3 py-2.5 text-center">
@@ -6065,10 +6323,10 @@ function Estoque({
               </p>
             )}
             {erroCorrecao && (
-              <p className="text-sm font-medium text-[#a33b3b]">{erroCorrecao}</p>
+              <p className="text-sm font-medium text-[var(--alerta-text)]">{erroCorrecao}</p>
             )}
             {sucessoCorrecao && (
-              <p className="text-sm font-medium text-[#2e7d4f]">{sucessoCorrecao}</p>
+              <p className="text-sm font-medium text-[var(--ok-text)]">{sucessoCorrecao}</p>
             )}
             <button
               type="submit"
@@ -6080,13 +6338,13 @@ function Estoque({
           </form>
         )}
         {!corrigirExpandido && sucessoCorrecao && (
-          <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucessoCorrecao}</p>
+          <p className="mt-2 text-sm font-medium text-[var(--ok-text)]">{sucessoCorrecao}</p>
         )}
       </section>
 
         </>
       )}
-      <section aria-label="Estoque por medicamento" className="rounded-[var(--radius)] bg-white p-5">
+      <section aria-label="Estoque por medicamento" className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg font-bold">O que acaba primeiro</h2>
           {somenteLeitura && (
@@ -6118,7 +6376,7 @@ function Estoque({
                 {item.dias !== null && (
                   <p
                     className={`text-xl font-extrabold ${
-                      item.dias <= 14 ? "text-[#a33b3b]" : ""
+                      item.dias <= 14 ? "text-[var(--alerta-text)]" : ""
                     }`}
                   >
                     {formatarNumero(item.dias)}{" "}
@@ -6916,7 +7174,7 @@ function Receitas({
 
   return (
     <div className="space-y-4">
-      <section className="rounded-[var(--radius)] bg-white p-5">
+      <section className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <button
           type="button"
           aria-expanded={expandido}
@@ -7077,7 +7335,7 @@ function Receitas({
                     id="receita-medicamento"
                     value={medReceita}
                     onChange={(e) => aoEscolherMedicamentoReceita(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                   >
                     <option value="">Escolher…</option>
                     {controlados.map((m) => (
@@ -7117,7 +7375,7 @@ function Receitas({
                       type="date"
                       value={emissao}
                       onChange={(e) => setEmissao(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                      className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                     />
                   </div>
                   <div>
@@ -7129,7 +7387,7 @@ function Receitas({
                       inputMode="numeric"
                       value={validade}
                       onChange={(e) => setValidade(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                      className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                     />
                   </div>
                 </div>
@@ -7152,7 +7410,7 @@ function Receitas({
                     value={medico}
                     onChange={(e) => setMedico(e.target.value)}
                     placeholder="Ex.: Dra. Ana Souza"
-                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                   />
                 </div>
                 <label
@@ -7164,7 +7422,7 @@ function Receitas({
                     type="checkbox"
                     checked={segundaVia}
                     onChange={(e) => setSegundaVia(e.target.checked)}
-                    className="mt-1 h-5 w-5 shrink-0 accent-[#c2436f]"
+                    className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent-strong)]"
                   />
                   <span>
                     <span className="font-semibold">Segunda via</span>
@@ -7175,7 +7433,7 @@ function Receitas({
                   </span>
                 </label>
                 {erroReceita && (
-                  <p className="text-sm font-medium text-[#a33b3b]">{erroReceita}</p>
+                  <p className="text-sm font-medium text-[var(--alerta-text)]">{erroReceita}</p>
                 )}
                 <button
                   type="submit"
@@ -7196,7 +7454,7 @@ function Receitas({
               </>
             )}
             {modo === "foto" && !arquivo && erroReceita && (
-              <p className="text-sm font-medium text-[#a33b3b]">{erroReceita}</p>
+              <p className="text-sm font-medium text-[var(--alerta-text)]">{erroReceita}</p>
             )}
           </form>
         )}
@@ -7204,7 +7462,7 @@ function Receitas({
 
       <CadastroSus dados={dados} acompanharOperacao={acompanharOperacao} />
 
-      <section aria-label="Receitas de controlados" className="rounded-[var(--radius)] bg-white p-5">
+      <section aria-label="Receitas de controlados" className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg font-bold">
             Receitas de controlados{" "}
@@ -7231,8 +7489,8 @@ function Receitas({
             </p>
           </BotaoInfo>
         </div>
-        {sucesso && <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucesso}</p>}
-        {erro && <p className="mt-2 text-sm font-medium text-[#a33b3b]">{erro}</p>}
+        {sucesso && <p className="mt-2 text-sm font-medium text-[var(--ok-text)]">{sucesso}</p>}
+        {erro && <p className="mt-2 text-sm font-medium text-[var(--alerta-text)]">{erro}</p>}
         {gruposAtivos.length === 0 ? (
           <p className="mt-2 text-sm text-[var(--dim)]">
             Nenhuma receita em aberto.
@@ -7247,7 +7505,7 @@ function Receitas({
       {gruposEncerrados.length > 0 && (
         <section
           aria-label="Receitas encerradas"
-          className="rounded-[var(--radius)] bg-white p-5"
+          className="rounded-[var(--radius)] bg-[var(--surface)] p-5"
         >
           <button
             type="button"
@@ -7371,7 +7629,7 @@ function CadastroSus({
   }
 
   return (
-    <section className="rounded-[var(--radius)] bg-white p-5">
+    <section className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -7433,7 +7691,7 @@ function CadastroSus({
               id="sus-medicamento"
               value={medicamento}
               onChange={(e) => aoEscolher(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+              className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
             >
               <option value="">Escolher…</option>
               {ativos.map((m) => (
@@ -7454,7 +7712,7 @@ function CadastroSus({
               aria-label="Retirar no SUS"
               checked={sus}
               onChange={(e) => setSus(e.target.checked)}
-              className="mt-1 h-5 w-5 shrink-0 accent-[#c2436f]"
+              className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent-strong)]"
             />
             <span>
               <span className="font-semibold">Retirar no SUS</span>
@@ -7480,7 +7738,7 @@ function CadastroSus({
                     inputMode="numeric"
                     value={processoMeses}
                     onChange={(e) => setProcessoMeses(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                   />
                 </div>
                 <div>
@@ -7495,7 +7753,7 @@ function CadastroSus({
                     type="month"
                     value={processoVence}
                     onChange={(e) => setProcessoVence(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5"
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
                   />
                 </div>
               </div>
@@ -7539,9 +7797,9 @@ function CadastroSus({
               </div>
             </>
           )}
-          {erro && <p className="text-sm font-medium text-[#a33b3b]">{erro}</p>}
+          {erro && <p className="text-sm font-medium text-[var(--alerta-text)]">{erro}</p>}
           {sucesso && (
-            <p className="text-sm font-medium text-[#2e7d4f]">{sucesso}</p>
+            <p className="text-sm font-medium text-[var(--ok-text)]">{sucesso}</p>
           )}
           <button
             type="submit"
@@ -7553,7 +7811,7 @@ function CadastroSus({
         </form>
       )}
       {!expandido && sucesso && (
-        <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucesso}</p>
+        <p className="mt-2 text-sm font-medium text-[var(--ok-text)]">{sucesso}</p>
       )}
     </section>
   );
@@ -7596,7 +7854,7 @@ function SeloTipoExame({ exame }: { exame: Exame }) {
 }
 
 const classeInputExame =
-  "mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5";
+  "mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5";
 
 function Exames({
   exames,
@@ -7793,7 +8051,7 @@ function Exames({
     itens.length > 0 ? (
       <section
         aria-label={titulo}
-        className="rounded-[var(--radius)] bg-white p-5"
+        className="rounded-[var(--radius)] bg-[var(--surface)] p-5"
       >
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg font-bold">
@@ -7816,7 +8074,7 @@ function Exames({
 
   return (
     <div className="space-y-4">
-      <section className="rounded-[var(--radius)] bg-white p-5">
+      <section className="rounded-[var(--radius)] bg-[var(--surface)] p-5">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -8020,7 +8278,7 @@ function Exames({
                   />
                 </div>
                 {erroForm && (
-                  <p className="text-sm font-medium text-[#a33b3b]">{erroForm}</p>
+                  <p className="text-sm font-medium text-[var(--alerta-text)]">{erroForm}</p>
                 )}
                 <button
                   type="submit"
@@ -8037,25 +8295,25 @@ function Exames({
               </>
             )}
             {tipo === null && erroForm && (
-              <p className="text-sm font-medium text-[#a33b3b]">{erroForm}</p>
+              <p className="text-sm font-medium text-[var(--alerta-text)]">{erroForm}</p>
             )}
           </form>
         )}
       </section>
 
       {sucesso && (
-        <p className="rounded-[var(--radius)] bg-white px-5 py-3 text-sm font-medium text-[#2e7d4f]">
+        <p className="rounded-[var(--radius)] bg-[var(--surface)] px-5 py-3 text-sm font-medium text-[var(--ok-text)]">
           {sucesso}
         </p>
       )}
       {erro && (
-        <p className="rounded-[var(--radius)] bg-white px-5 py-3 text-sm font-medium text-[#a33b3b]">
+        <p className="rounded-[var(--radius)] bg-[var(--surface)] px-5 py-3 text-sm font-medium text-[var(--alerta-text)]">
           {erro}
         </p>
       )}
 
       {exames.length === 0 && (
-        <section className="rounded-[var(--radius)] bg-white p-6 text-center">
+        <section className="rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
           <p className="text-lg font-semibold">Nenhum exame cadastrado ainda</p>
           <p className="mt-2 text-sm text-[var(--dim)]">
             Quando um médico solicitar exames, cadastre a requisição aqui: médico, data da
@@ -8435,10 +8693,10 @@ function ExameItem({
         </span>
       </button>
       {mensagem && (
-        <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{mensagem}</p>
+        <p className="mt-2 text-sm font-medium text-[var(--ok-text)]">{mensagem}</p>
       )}
       {erroItem && (
-        <p className="mt-2 text-sm font-medium text-[#a33b3b]">{erroItem}</p>
+        <p className="mt-2 text-sm font-medium text-[var(--alerta-text)]">{erroItem}</p>
       )}
       {expandido && (
         <>
@@ -8586,7 +8844,7 @@ function ExameItem({
             <p className="text-sm font-semibold">
               Resultado em PDF (opcional, do site do laboratório)
             </p>
-            <label className="mt-1 inline-block cursor-pointer rounded-full bg-white px-4 py-2 text-sm font-bold ring-1 ring-[var(--border)]">
+            <label className="mt-1 inline-block cursor-pointer rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold ring-1 ring-[var(--border)]">
               📎 {arquivoResultado ? "Trocar arquivo" : "Anexar resultado"}
               <input
                 type="file"
@@ -8682,7 +8940,7 @@ function ExameItem({
               className={`rounded-full py-2 font-bold ${
                 editTipo === "impressa"
                   ? "bg-[#fef3c7] text-[#92400e] ring-2 ring-[#92400e]"
-                  : "bg-white text-[var(--dim)]"
+                  : "bg-[var(--surface)] text-[var(--dim)]"
               }`}
             >
               🖨️ Impressa
@@ -8694,7 +8952,7 @@ function ExameItem({
               className={`rounded-full py-2 font-bold ${
                 editTipo === "digital"
                   ? "bg-[#dbeafe] text-[#1e40af] ring-2 ring-[#1e40af]"
-                  : "bg-white text-[var(--dim)]"
+                  : "bg-[var(--surface)] text-[var(--dim)]"
               }`}
             >
               📱 Digital
@@ -8792,7 +9050,7 @@ function ExameItem({
               type="button"
               disabled={alterarStatus.isPending}
               onClick={() => alterarStatus.mutate("pendente")}
-              className="w-full rounded-full bg-white py-2.5 font-bold ring-1 ring-[var(--border)] disabled:opacity-50"
+              className="w-full rounded-full bg-[var(--surface)] py-2.5 font-bold ring-1 ring-[var(--border)] disabled:opacity-50"
             >
               Voltar para pendente
             </button>
@@ -8810,7 +9068,7 @@ function ExameItem({
               <button
                 type="button"
                 onClick={() => setConfirmando(null)}
-                className="rounded-full bg-white px-4 py-2 text-sm font-semibold ring-1 ring-[var(--border)]"
+                className="rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-semibold ring-1 ring-[var(--border)]"
               >
                 Voltar
               </button>
@@ -8822,7 +9080,7 @@ function ExameItem({
             <button
               type="button"
               onClick={() => setConfirmando("excluir")}
-              className="rounded-full bg-white px-4 py-2 text-sm font-bold text-[#a33b3b] ring-1 ring-[var(--border)]"
+              className="rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-bold text-[var(--alerta-text)] ring-1 ring-[var(--border)]"
             >
               Excluir cadastro
             </button>
@@ -9133,8 +9391,42 @@ function Lista({ dados, infusao }: { dados: Snapshot; infusao: Infusao }) {
   );
 
   return (
-    <section aria-label="Lista de medicações" className="rounded-[var(--radius)] bg-white">
-      <div ref={cartaoRef} className="rounded-[var(--radius)] bg-white p-5">
+    <section aria-label="Lista de medicações" className="rounded-[var(--radius)] bg-[var(--surface)]">
+      <div
+        ref={cartaoRef}
+        className="rounded-[var(--radius)] bg-[var(--surface)] p-5"
+        style={
+          {
+            // O cartão da Lista não acompanha o tema: é ele que vira a
+            // imagem compartilhada (Salvar/WhatsApp/E-mail), e a imagem
+            // continua no rosa, fonte e tamanho de sempre.
+            "--bg": "#fdeef3",
+            "--surface": "#ffffff",
+            "--text": "#3d2c33",
+            "--dim": "#8a6b76",
+            "--border": "#f6d7e0",
+            "--accent": "#f9c5d5",
+            "--accent-strong": "#c2436f",
+            "--on-accent": "#5c1f36",
+            "--text-xs": "12px",
+            "--text-xs--line-height": "16px",
+            "--text-sm": "14px",
+            "--text-sm--line-height": "20px",
+            "--text-base": "16px",
+            "--text-base--line-height": "24px",
+            "--text-lg": "18px",
+            "--text-lg--line-height": "28px",
+            "--text-xl": "20px",
+            "--text-xl--line-height": "28px",
+            "--text-2xl": "24px",
+            "--text-2xl--line-height": "32px",
+            color: "#3d2c33",
+            fontFamily:
+              'ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif',
+            letterSpacing: "normal",
+          } as CSSProperties
+        }
+      >
       <h2 className="text-lg font-bold">Lista para levar ao médico</h2>
       {grupo("Diários", diarios)}
       {grupo("Semanais", semanais)}
@@ -9202,7 +9494,7 @@ function Lista({ dados, infusao }: { dados: Snapshot; infusao: Infusao }) {
         </BotaoInfo>
       </div>
       {aviso && (
-        <p className="mt-1 text-sm font-medium text-[#2e7d4f]" aria-live="polite">
+        <p className="mt-1 text-sm font-medium text-[var(--ok-text)]" aria-live="polite">
           {aviso}
         </p>
       )}
@@ -9299,17 +9591,17 @@ function AtualizacaoAssistente() {
           verificar.mutate();
         }}
         disabled={ocupado || estado?.status === "verificando"}
-        className="rounded-full bg-white px-5 py-2.5 font-semibold disabled:opacity-50"
+        className="rounded-full bg-[var(--surface)] px-5 py-2.5 font-semibold disabled:opacity-50"
       >
         {verificar.isPending || estado?.status === "verificando"
           ? "Verificando no repositório…"
           : "Verificar atualização do assistente"}
       </button>
-      {erroLocal && <p className="mt-2 text-sm text-[#a33b3b]">{erroLocal}</p>}
+      {erroLocal && <p className="mt-2 text-sm text-[var(--alerta-text)]">{erroLocal}</p>}
       {mostrarCartao && estado && (
         <section
           aria-live="polite"
-          className="mx-auto mt-3 max-w-md rounded-[var(--radius)] bg-white p-4 text-left"
+          className="mx-auto mt-3 max-w-md rounded-[var(--radius)] bg-[var(--surface)] p-4 text-left"
         >
           {estado.status === "verificando" && !estado.travada && (
             <p>⏳ Verificando a versão publicada no repositório…</p>
@@ -9434,9 +9726,7 @@ function AtualizacaoAssistente() {
 }
 
 function Sobre({
-  dados,
   infusao,
-  exames,
   fechar,
 }: {
   dados: Snapshot | null;
@@ -9458,12 +9748,12 @@ function Sobre({
             type="button"
             onClick={fechar}
             aria-label="Fechar o Sobre"
-            className="rounded-full bg-white px-4 py-2 font-bold"
+            className="rounded-full bg-[var(--surface)] px-4 py-2 font-bold"
           >
             Fechar
           </button>
         </div>
-        <section className="mt-4 space-y-3 rounded-[var(--radius)] bg-white p-5 leading-relaxed">
+        <section className="mt-4 space-y-3 rounded-[var(--radius)] bg-[var(--surface)] p-5 leading-relaxed">
           <p>
             {QUEM_CUIDA
               ? `Este é o painel de ${CONFIG_PUBLICA.nomeQuemCuida} (quem cuida) para acompanhar as medicações de ${CONFIG_PUBLICA.nomeQuemToma}: os blocos do dia, o estoque, as receitas de controlados e a lista para levar ao médico.`

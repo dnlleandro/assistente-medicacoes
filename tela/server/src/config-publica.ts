@@ -32,9 +32,9 @@
 // versão. O cálculo está documentado no manifesto da exportação.
 export const CONFIG_PUBLICA = {
   papel: "quem-cuida" as "quem-cuida" | "quem-toma",
-  versao: "2.6.0",
+  versao: "2.7.0",
   dataVersao: "20/12/2026",
-  codigoFonte: "ca19757b",
+  codigoFonte: "f8a73f78",
   titulo: "Medicações",
   // Nome da planilha Google compartilhada (fonte da verdade), como ela
   // se chama no Drive — separado do título da tela, que é genérico.
@@ -42,6 +42,20 @@ export const CONFIG_PUBLICA = {
   nomeQuemToma: "QUEM_TOMA",
   nomeQuemCuida: "QUEM_CUIDA",
   fuso: "America/Sao_Paulo",
+  // Tema escolhido na instalação desta conta (cor, fonte e tamanho
+  // do texto — perguntado a cada lado na sua própria instalação,
+  // quem cuida não escolhe por quem toma nem o contrário). O
+  // instalador preenche com a escolha da pessoa; na referência
+  // sanitizada fica null, e aí vale o padrão do papel (quem toma:
+  // Rosa + Arredondada + texto Grande; quem cuida: Areia +
+  // Arredondada + texto Normal). Depois, a pessoa troca quando
+  // quiser no botão Temas do rodapé: a troca fica salva no aparelho
+  // e vence este valor, sem escrever na planilha.
+  temaInicial: null as null | {
+    cor: "rosa" | "lavanda" | "menta" | "ceu" | "areia" | "noite";
+    fonte: "arredondada" | "moderna" | "elegante" | "acessivel";
+    tamanho: "normal" | "grande";
+  },
 } as const;
 
 export type Papel = typeof CONFIG_PUBLICA.papel;

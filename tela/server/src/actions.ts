@@ -1377,7 +1377,7 @@ function passosUploadArquivoExame(
   const caminhoLocal = `~/workspace/medicamentos-assistente/exames-pendentes/${args.nomeDrive}`;
   return [
     `${instrucaoMaterializarArquivo({ spaceDir: ctx.spaceDir, blobKey: args.blobKey, nomeDrive: args.nomeDrive, pastaLocal: "exames-pendentes", tamanhoBytes: args.tamanhoBytes })}`,
-    `Suba o arquivo local ${caminhoLocal} (a ${rotulo}) para a subpasta de exames do Drive, "Exames de ${CONFIG.nomeQuemToma}" (id ${PASTA_EXAMES_ID}, dentro da pasta do projeto "Medicações de ${CONFIG.nomeQuemToma} — projeto", id ${PASTA_PROJETO_ID}): drive +upload ${caminhoLocal} --parent ${PASTA_EXAMES_ID} --name ${args.nomeDrive} (conector Google Drive: /opt/hatch/bin/hatch_gws_cli drive ...). Use exatamente esse id como --parent: NÃO procure a pasta pelo nome e NÃO crie pasta nova. Pegue o webViewLink do arquivo criado (se o upload não devolver, use drive files get com o id retornado pedindo webViewLink). Guarde esse link para gravar na planilha no passo seguinte; não apague o arquivo local ainda.`,
+    `Suba o arquivo local ${caminhoLocal} (a ${rotulo}) para a subpasta de exames do Drive, "Exames de ${CONFIG.nomeQuemToma}" (id ${PASTA_EXAMES_ID}, dentro da pasta do projeto, id ${PASTA_PROJETO_ID}): drive +upload ${caminhoLocal} --parent ${PASTA_EXAMES_ID} --name ${args.nomeDrive} (conector Google Drive: /opt/hatch/bin/hatch_gws_cli drive ...). Use exatamente esse id como --parent: NÃO procure a pasta pelo nome e NÃO crie pasta nova. Pegue o webViewLink do arquivo criado (se o upload não devolver, use drive files get com o id retornado pedindo webViewLink). Guarde esse link para gravar na planilha no passo seguinte; não apague o arquivo local ainda.`,
   ];
 }
 

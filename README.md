@@ -8,7 +8,7 @@ separação nas caixinhas por dia, retenção de registros e backup da
 planilha. Instala do zero ou a partir do link de uma planilha
 existente já compartilhada.
 
-Versão atual: **2.6.0** · código de conferência da tela: **ca19757b** ·
+Versão atual: **2.7.0** · código de conferência da tela: **f8a73f78** ·
 esquema da planilha: **v3.1**.
 
 ## Quem cuida / quem toma
@@ -27,6 +27,19 @@ pede os nomes dos dois. É um parâmetro único do mesmo código:
 
 A linha "Quem cuida: <nome> - Quem toma: <nome>" destaca quem está
 usando aquela tela. O Space se chama só "Medicações".
+
+## Temas
+
+No rodapé de todas as telas, ao lado do Sobre, o botão **Temas** abre
+o painel de cor (Rosa, Lavanda, Menta, Céu, Areia, Noite escuro),
+fonte (Arredondada, Moderna, Elegante, Acessível) e tamanho do texto
+(Normal, Grande). Aplica na hora e fica salvo neste aparelho: cada
+lado escolhe o seu, sem escrever na planilha. Na instalação — do
+zero ou com link — cada lado escolhe o tema na sua própria
+instalação, com o padrão do papel pré-selecionado: quem toma, Rosa +
+Arredondada + texto Grande; quem cuida, Areia + Arredondada + texto
+Normal. Cores de tags e alertas mantêm o significado em qualquer
+tema, e a imagem da Lista continua no rosa de sempre.
 
 ## Código-fonte único da tela
 
@@ -101,7 +114,7 @@ manual; a limpeza apaga só backups automáticos vencidos.
 
 - `SKILL.md` — o método
 - `tela/` — código-fonte único da tela (Space)
-- `references/fluxo-instalacao.md` — o instalador em 11 etapas
+- `references/fluxo-instalacao.md` — o instalador em 12 etapas
 - `references/esquema-planilha.md` — o esquema da planilha
 - `references/space.md` — a tela, estado atual único
 - `references/regras-avisos.md` — regras determinísticas de avisos
