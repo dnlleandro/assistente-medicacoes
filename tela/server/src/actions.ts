@@ -69,6 +69,14 @@ const CHAVE_AVISO_SEM_CONFIRMACAO = "aviso sem confirmação após (minutos)";
 const CHAVE_RETORNO_AINDA_NAO = "retorno do ainda não (minutos)";
 const CHAVE_RETORNOS_MAXIMOS = "retornos máximos por bloco";
 const CHAVE_PAUSA_LEMBRETES = "lembretes pausados por quem toma";
+// ID incremental da medicação (1.9.0): coluna Q "ID" da aba Medicações
+// é a chave do cadastro — editar/desativar/reativar/excluir localizam
+// a linha pelo ID, nunca pelo nome. Cadastro novo pega o valor desta
+// chave da Config, grava na linha e incrementa a chave; ID de
+// medicamento excluído nunca é reutilizado (a chave só anda para a
+// frente). O nome não muda na edição: Estoque, Receitas, Movimentos e
+// Infusões referenciam a medicação pelo nome.
+const CHAVE_PROXIMO_ID_MEDICACAO = "próximo ID de medicação";
 const FUSO = CONFIG.fuso;
 const STALE_MS = 60 * 60 * 1000;
 
@@ -100,6 +108,10 @@ const medicacaoSchema = z.object({
   // legível: a tela deriva intervalo/início dos Horários.
   intervaloHoras: texto,
   horarioInicio: texto,
+  // Coluna Q (1.9.0): ID incremental, chave do cadastro. Cadastro
+  // antigo lido antes da coluna existir vem com "" e a abertura relê
+  // a planilha para trazer os IDs.
+  id: texto,
 });
 
 const estoqueSchema = z.object({
@@ -396,9 +408,9 @@ function instrucoesLeitura(): string {
   return [
     `Leia a planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) com o conector Google Sheets:`,
     `/opt/hatch/bin/hatch_gws_cli sheets spreadsheets values get --params '{"spreadsheetId":"${PLANILHA_ID}","range":"<ABA>"}'`,
-    `para as abas: "Medicações!A1:P100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Config!A1:B100" e "Movimentos!A1:G1000".`,
+    `para as abas: "Medicações!A1:Q100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Config!A1:B100" e "Movimentos!A1:G1000".`,
     `Depois chame a ação salvarSnapshot deste Space com os valores EXATAMENTE como estão nas células (texto, sem converter números, sem inventar nada), pulando a linha de cabeçalho de cada aba:`,
-    `- medicacoes: colunas Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em, Intervalo (horas), Horário de início → medicamento, dose, cpPorDose, horarios, frequencia, controlado, status, consumoCpDia, totalDia, observacao, sus, processoSusMeses, receitaSus, processoSusVenceEm, intervaloHoras, horarioInicio. Célula vazia ou ausente = "".`,
+    `- medicacoes: colunas Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em, Intervalo (horas), Horário de início, ID → medicamento, dose, cpPorDose, horarios, frequencia, controlado, status, consumoCpDia, totalDia, observacao, sus, processoSusMeses, receitaSus, processoSusVenceEm, intervaloHoras, horarioInicio, id. Célula vazia ou ausente = "". O ID (coluna Q) é a chave do cadastro: traga exatamente como está na célula.`,
     `- estoque: Medicamento, Saldo registrado (cp), Consumo cp/dia, Dias restantes, Etiqueta → medicamento, saldoCp, consumoCpDia, diasRestantes, etiqueta.`,
     `- receitas: Medicamento, Controlado, Data emissão, Validade (dias), Vence em, Status, Foto, Observação, Médico, Segunda via, Tipo → medicamento, controlado, dataEmissao, validadeDias, venceEm, status, foto, observacao, medico, segundaVia, tipo. Pode haver várias linhas do mesmo medicamento (médicos diferentes, segunda via): traga todas, uma por linha. Tipo vazio continua vazio (receita antiga); não preencha por conta própria.`,
     `- exames: ID, Médico solicitante, Data solicitação, Validade (dias), Vence em, Tipo, Exames pedidos, Preparo, Status, Data realização, Laboratório, Requisição (link Drive), Resultado (link Drive), Observação → id, medico, dataSolicitacao, validadeDias, venceEm, tipo, exames, preparo, status, dataRealizacao, laboratorio, requisicaoLink, resultadoLink, observacao. Uma linha por requisição, todas as linhas com ID preenchido; "Exames pedidos" vem com as quebras de linha exatamente como na célula.`,
@@ -418,6 +430,7 @@ async function lerSnapshot(
   fetchedAt: Date;
   temAbasV3: boolean;
   temChaveNotificacao: boolean;
+  temIdMedicacoes: boolean;
 } | null> {
   const db = ctx.db<typeof schema>();
   const [row] = await db.select().from(schema.snapshot).where(eq(schema.snapshot.id, 1));
@@ -437,6 +450,16 @@ async function lerSnapshot(
     temChaveNotificacao: parsed.data.config.some(
       (c) => c.chave.trim().toLowerCase() === CHAVE_NOTIFICACAO,
     ),
+    // Retrato de antes da 1.9.0 não tem a coluna Q (ID) nas medicações:
+    // a primeira abertura depois da atualização relê a planilha para
+    // trazer os IDs — sem eles, editar/desativar/excluir não localizam
+    // a linha pela chave.
+    temIdMedicacoes:
+      Array.isArray(bruto.medicacoes) &&
+      bruto.medicacoes.every(
+        (m) =>
+          typeof m === "object" && m !== null && "id" in (m as object),
+      ),
   };
 }
 
@@ -547,11 +570,18 @@ type Verificacao =
   | {
       tipo: "medicamento-presente";
       medicamento: string;
+      // ID incremental (1.9.0): quando presente, a linha é localizada
+      // pela chave (coluna Q), não pelo nome. configValores confere
+      // chaves da Config na mesma releitura (cadastro novo: o próximo
+      // ID já incrementado).
+      id?: string;
       campos: Record<string, string>;
+      configValores?: Record<string, string>;
     }
   // Exclusão definitiva (1.8.0, só de medicamento já inativo): a linha
-  // precisa sumir da aba Medicações relida.
-  | { tipo: "medicamento-ausente"; medicamento: string };
+  // precisa sumir da aba Medicações relida — localizada pelo ID
+  // (1.9.0), para um cadastro novo com o mesmo nome não confundir.
+  | { tipo: "medicamento-ausente"; medicamento: string; id?: string };
 
 function campoConfere(esperado: string, lido: string): boolean {
   const a = esperado.trim().replace(/\s+/g, " ").toLowerCase();
@@ -590,20 +620,31 @@ function verificacaoConfere(verificacao: Verificacao, dados: Snapshot): boolean 
     });
   }
   if (verificacao.tipo === "medicamento-ausente") {
-    return !dados.medicacoes.some(
-      (m) =>
-        m.medicamento.trim().toLowerCase() ===
-        verificacao.medicamento.trim().toLowerCase(),
+    return !dados.medicacoes.some((m) =>
+      verificacao.id
+        ? m.id.trim() === verificacao.id
+        : m.medicamento.trim().toLowerCase() ===
+          verificacao.medicamento.trim().toLowerCase(),
     );
   }
   if (verificacao.tipo === "medicamento-presente") {
-    const linha = dados.medicacoes.find(
-      (m) =>
-        m.medicamento.trim().toLowerCase() ===
-        verificacao.medicamento.trim().toLowerCase(),
+    const linha = dados.medicacoes.find((m) =>
+      verificacao.id
+        ? m.id.trim() === verificacao.id
+        : m.medicamento.trim().toLowerCase() ===
+          verificacao.medicamento.trim().toLowerCase(),
     );
+    const configConfere = Object.entries(
+      verificacao.configValores ?? {},
+    ).every(([chave, valor]) => {
+      const linhaConfig = dados.config.find(
+        (c) => c.chave.trim().toLowerCase() === chave,
+      );
+      return Boolean(linhaConfig && campoConfere(valor, linhaConfig.valor));
+    });
     return Boolean(
       linha &&
+        configConfere &&
         camposConferem(
           verificacao.campos,
           linha as unknown as Record<string, string>,
@@ -1257,7 +1298,7 @@ function exigirQuemCuida(acao: string, contexto?: string): void {
 }
 
 
-// Cadastro/edição de medicação (1.7.0/1.8.0, só quem cuida, menu
+// Cadastro/edição de medicação (1.7.0/1.8.0/1.9.0, só quem cuida, menu
 // Medicações): mesmos campos nos dois — nome, dose, cp por dose,
 // intervalo em horas, horário de início, frequência (diária, ou
 // semanal com o dia), controlado e SUS. Os Horários são calculados de
@@ -1267,6 +1308,22 @@ function exigirQuemCuida(acao: string, contexto?: string): void {
 // cp por dose em branco (null) mantém o cp, o consumo e o total que já
 // estão na linha — é o caso de medicação sem comprimido (ex.: gotas),
 // cujo cadastro antigo não tem cp.
+// ID incremental (1.9.0): a chave do cadastro é o ID da coluna Q.
+// Localizar por ID (nunca pelo nome) e próximo ID sempre vindo da
+// Config — sem a chave lida, cadastro novo não grava, para nunca
+// reutilizar o ID de um medicamento excluído.
+function idDaMedicacao(med: { id: string }): number | null {
+  const n = numeroPt(med.id);
+  return n !== null && Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function medicacaoPorId(
+  dados: Snapshot | undefined,
+  id: number,
+): Snapshot["medicacoes"][number] | undefined {
+  return dados?.medicacoes.find((m) => idDaMedicacao(m) === id);
+}
+
 const diaSemanaMedicamento = z.enum([
   "segunda",
   "terça",
@@ -1430,7 +1487,7 @@ export const Actions = {
       // retrato nenhum: relê a planilha em
       // segundo plano para a tela buscar os dados novos. Fora isso, a tela
       // continua sem se atualizar sozinha, como quem cuida pediu.
-      if (!atual || !atual.temAbasV3 || !atual.temChaveNotificacao) {
+      if (!atual || !atual.temAbasV3 || !atual.temChaveNotificacao || !atual.temIdMedicacoes) {
         try {
           await iniciarAtualizacao(ctx, true);
         } catch {
@@ -1895,14 +1952,18 @@ export const Actions = {
   }),
 
   // Cadastro de medicação (1.7.0, só quem cuida, menu Medicações):
-  // grava a linha nova com Status ativo; nome já cadastrado avisa e
-  // não grava — conferido aqui no retrato e de novo pelo agente na
+  // grava a linha nova com Status ativo e ID incremental novo (1.9.0):
+  // o ID vem da chave "próximo ID de medicação" da Config, é gravado
+  // na coluna Q da linha e a chave é incrementada — ID de medicamento
+  // excluído nunca é reutilizado. Nome já cadastrado avisa e não
+  // grava — conferido aqui no retrato e de novo pelo agente na
   // planilha antes de escrever. Só conclui com a releitura mostrando
-  // a linha nova (verificação medicamento-presente). Quem toma não vê
-  // o formulário e o servidor recusa.
+  // a linha nova com o ID e a Config já incrementada (verificação
+  // medicamento-presente). Quem toma não vê o formulário e o
+  // servidor recusa.
   cadastrarMedicamento: defineAction({
     description:
-      "Cadastra uma medicação nova na aba Medicações da planilha (só quem cuida): nome, dose, cp por dose, intervalo em horas, horário de início, frequência diária ou semanal com o dia, controlado e SUS; calcula os horários de intervalo + início dentro do dia, o consumo cp/dia e o total dia, grava a linha com Status ativo pelo agente e relê a planilha para confirmar. Nome já cadastrado não grava de novo.",
+      "Cadastra uma medicação nova na aba Medicações da planilha (só quem cuida): nome, dose, cp por dose, intervalo em horas, horário de início, frequência diária ou semanal com o dia, controlado e SUS; calcula os horários de intervalo + início dentro do dia, o consumo cp/dia e o total dia, grava a linha com Status ativo e um ID incremental novo (coluna Q, vindo da chave próximo ID de medicação da Config, que é incrementada e nunca reutiliza ID de excluído) pelo agente e relê a planilha para confirmar. Nome já cadastrado não grava de novo.",
     request: z.object({
       ...camposMedicamento,
       cpPorDose: z.number().positive().max(100),
@@ -1910,6 +1971,7 @@ export const Actions = {
     response: z.object({
       operacaoId: z.number(),
       horarios: z.string(),
+      id: z.number(),
     }),
     async handler(ctx, args) {
       exigirQuemCuida(
@@ -1925,6 +1987,35 @@ export const Actions = {
       if (existente) {
         throw new Error(
           `Já existe "${existente.medicamento}" no cadastro — nada foi gravado. Se for outra dose do mesmo medicamento, inclua a dose no nome para diferenciar.`,
+        );
+      }
+      // ID novo: só da chave da Config lida no retrato. Sem a chave
+      // (ou com valor inválido/já usado), não grava — chutar pelo
+      // maior ID da listagem reutilizaria o ID de um excluído.
+      const chaveProximo = atual?.dados.config.find(
+        (c) => c.chave.trim().toLowerCase() === CHAVE_PROXIMO_ID_MEDICACAO,
+      );
+      const proximoId = chaveProximo ? numeroPt(chaveProximo.valor) : null;
+      if (
+        proximoId === null ||
+        !Number.isInteger(proximoId) ||
+        proximoId <= 0 ||
+        medicacaoPorId(atual?.dados, proximoId)
+      ) {
+        throw new Error(
+          `Não achei um próximo ID de medicação válido na Config da planilha — nada foi gravado, para nunca reutilizar ID. Toque em Atualizar e tente de novo; se continuar, confira a chave "${CHAVE_PROXIMO_ID_MEDICACAO}" na aba Config.`,
+        );
+      }
+      // Um cadastro por vez: dois cadastros simultâneos pegariam o
+      // mesmo próximo ID.
+      const db = ctx.db<typeof schema>();
+      const pendentes = await db
+        .select()
+        .from(schema.operacoes)
+        .where(eq(schema.operacoes.status, "pendente"));
+      if (pendentes.some((op) => op.tipo === "cadastro-medicamento")) {
+        throw new Error(
+          "Já há um cadastro de medicação em andamento — nada foi gravado. Aguarde ele concluir (o ID novo é reservado um por vez) e tente de novo.",
         );
       }
       const prep = prepararMedicamento(args);
@@ -1945,20 +2036,22 @@ export const Actions = {
         "",
         args.frequencia === "semanal" ? "" : (args.intervaloHoras ?? ""),
         prep.inicio,
+        proximoId,
       ];
       const resultado = await criarOperacao(
         ctx,
         "cadastro-medicamento",
-        `Cadastro de ${args.nome} (${prep.horarios})`,
+        `Cadastro de ${args.nome} (ID ${proximoId}, ${prep.horarios})`,
         (operacaoId) =>
           [
-            `Cadastre uma medicação nova na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Cadastre uma medicação nova na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). O ID novo desta medicação é ${proximoId} (chave "${CHAVE_PROXIMO_ID_MEDICACAO}" da Config): ID é a chave do cadastro e nunca é reutilizado.`,
             ``,
-            `1. Leia "Medicações!A1:P100". Se já existir uma linha com o medicamento "${args.nome}" na coluna A (comparando sem espaços nas pontas e sem diferenciar maiúsculas), NÃO grave nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Já existe ${args.nome} no cadastro; nada foi gravado." e pare.`,
-            `2. Confira o cabeçalho: O1 tem que ser "Intervalo (horas)" e P1 "Horário de início"; se alguma dessas células estiver vazia, escreva o cabeçalho que falta com spreadsheets values update, valueInputOption "RAW" (range "Medicações!O1:P1", values: [["Intervalo (horas)", "Horário de início"]]), sem tocar em nenhum outro cabeçalho.`,
-            `3. Ache a primeira linha totalmente vazia (número N) e escreva nela, com spreadsheets values update, range "Medicações!A{N}:P{N}", valueInputOption "RAW", values: ${JSON.stringify([linha])} (Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em, Intervalo (horas), Horário de início). Os números vão como NÚMERO no JSON (sem aspas), exatamente como estão acima. NUNCA edite nem apague linhas existentes da aba Medicações, e não escreva em nenhuma outra aba.`,
-            `4. Leia a linha de volta para confirmar que gravou. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `5. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida a linha de "${args.nome}" com Horários "${prep.horarios}", Status "ativo", Intervalo (horas) "${prep.intervaloTexto}" e Horário de início "${prep.inicio}".`,
+            `1. Leia "Medicações!A1:Q100" e "Config!A1:B100". Se já existir uma linha com o medicamento "${args.nome}" na coluna A (comparando sem espaços nas pontas e sem diferenciar maiúsculas), NÃO grave nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Já existe ${args.nome} no cadastro; nada foi gravado." e pare. Se alguma linha já tiver ID ${proximoId} na coluna Q, ou se a chave "${CHAVE_PROXIMO_ID_MEDICACAO}" da Config não estiver com o valor ${proximoId}, também NÃO grave nada e registre a falha "O próximo ID mudou na planilha (esperado ${proximoId}); nada foi gravado. Atualize a tela e tente de novo." — nunca escolha outro ID por conta própria.`,
+            `2. Confira o cabeçalho: O1 tem que ser "Intervalo (horas)", P1 "Horário de início" e Q1 "ID"; se alguma dessas células estiver vazia, escreva o cabeçalho que falta com spreadsheets values update, valueInputOption "RAW" (range "Medicações!O1:Q1", values: [["Intervalo (horas)", "Horário de início", "ID"]]), sem tocar em nenhum outro cabeçalho.`,
+            `3. Ache a primeira linha totalmente vazia (número N) e escreva nela, com spreadsheets values update, range "Medicações!A{N}:Q{N}", valueInputOption "RAW", values: ${JSON.stringify([linha])} (Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em, Intervalo (horas), Horário de início, ID). Os números vão como NÚMERO no JSON (sem aspas), exatamente como estão acima — inclusive o ID ${proximoId} na coluna Q. NUNCA edite nem apague linhas existentes da aba Medicações.`,
+            `4. Incremente a chave do próximo ID: na aba Config, ache a linha (número C, contando o cabeçalho) cuja coluna A é "${CHAVE_PROXIMO_ID_MEDICACAO}" e escreva SOMENTE a célula do valor: spreadsheets values update, range "Config!B{C}", valueInputOption "RAW", values: [[${proximoId + 1}]] (número, sem aspas). Não altere nenhuma outra célula da Config nem de nenhuma outra aba.`,
+            `5. Leia a linha nova e a célula da Config de volta para confirmar que gravou (ID ${proximoId} na coluna Q; próximo ID ${proximoId + 1} na Config). Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `6. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida a linha de "${args.nome}" com ID ${proximoId}, Horários "${prep.horarios}", Status "ativo", Intervalo (horas) "${prep.intervaloTexto}" e Horário de início "${prep.inicio}", e na Config relida a chave "${CHAVE_PROXIMO_ID_MEDICACAO}" com valor ${proximoId + 1}.`,
             ``,
             instrucoesLeitura(),
           ].join("\n"),
@@ -1967,27 +2060,39 @@ export const Actions = {
           verificacao: {
             tipo: "medicamento-presente",
             medicamento: args.nome,
-            campos: { ...prep.camposVerificacao, status: "ativo" },
+            id: String(proximoId),
+            campos: {
+              ...prep.camposVerificacao,
+              status: "ativo",
+              id: String(proximoId),
+            },
+            configValores: {
+              [CHAVE_PROXIMO_ID_MEDICACAO]: String(proximoId + 1),
+            },
           },
         },
       );
-      return { ...resultado, horarios: prep.horarios };
+      return { ...resultado, horarios: prep.horarios, id: proximoId };
     },
   }),
 
   // Edição de medicação (1.8.0, só quem cuida, menu Medicações):
   // mesmos campos do cadastro, horários recalculados de intervalo +
-  // início, gravados na MESMA linha da aba Medicações — Status,
-  // Observação e as colunas do processo SUS (L:N) não são tocados.
-  // Cp por dose em branco mantém cp/consumo/total da linha (medicação
-  // sem comprimido). Nome novo que já existe em outra linha não
-  // grava. Só conclui com a releitura mostrando a linha editada.
+  // início, gravados na MESMA linha da aba Medicações, localizada
+  // pelo ID (1.9.0, coluna Q) — Status, Observação, as colunas do
+  // processo SUS (L:N) e o próprio ID não são tocados. O NOME não
+  // muda: Estoque, Receitas, Movimentos e Infusões referenciam a
+  // medicação pelo nome, então o campo vem desativado na tela e o
+  // servidor recusa nome diferente do cadastro. Cp por dose em
+  // branco mantém cp/consumo/total da linha (medicação sem
+  // comprimido). Só conclui com a releitura mostrando a linha
+  // editada, localizada pelo ID.
   editarMedicamento: defineAction({
     description:
-      "Edita uma medicação já cadastrada na aba Medicações da planilha (só quem cuida): mesmos campos do cadastro (nome, dose, cp por dose, intervalo em horas, horário de início, frequência diária ou semanal com o dia, controlado e SUS), horários recalculados de intervalo + início, gravados na mesma linha pelo agente sem tocar Status, Observação nem o processo SUS, com releitura para confirmar. Cp por dose em branco mantém o atual.",
+      "Edita uma medicação já cadastrada na aba Medicações da planilha (só quem cuida), localizada pelo ID incremental (coluna Q): dose, cp por dose, intervalo em horas, horário de início, frequência diária ou semanal com o dia, controlado e SUS, horários recalculados de intervalo + início, gravados na mesma linha pelo agente sem tocar nome, Status, Observação, processo SUS nem o ID, com releitura para confirmar. O nome não pode ser alterado (outras abas referenciam a medicação pelo nome). Cp por dose em branco mantém o atual.",
     request: z.object({
       ...camposMedicamento,
-      nomeOriginal: z.string().trim().min(1).max(200),
+      id: z.number().int().positive(),
       cpPorDose: z.number().positive().max(100).nullable(),
     }),
     response: z.object({
@@ -2000,28 +2105,20 @@ export const Actions = {
         "A edição de medicação fica com quem cuida: nesta instalação (quem toma) o cadastro não pode ser editado.",
       );
       const atual = await lerSnapshot(ctx);
-      const original = atual?.dados.medicacoes.find(
-        (m) => slugTexto(m.medicamento) === slugTexto(args.nomeOriginal),
-      );
+      const original = medicacaoPorId(atual?.dados, args.id);
       if (!original) {
         throw new Error(
-          `Não achei "${args.nomeOriginal}" no cadastro atual — nada foi gravado. Toque em Atualizar e tente de novo.`,
+          `Não achei a medicação de ID ${args.id} no cadastro atual — nada foi gravado. Toque em Atualizar e tente de novo.`,
         );
       }
-      const duplicado = atual?.dados.medicacoes.find(
-        (m) =>
-          slugTexto(m.medicamento) === slugTexto(args.nome) &&
-          slugTexto(m.medicamento) !== slugTexto(args.nomeOriginal),
-      );
-      if (duplicado) {
+      if (slugTexto(args.nome) !== slugTexto(original.medicamento)) {
         throw new Error(
-          `Já existe "${duplicado.medicamento}" no cadastro — nada foi gravado. Se for outra dose do mesmo medicamento, inclua a dose no nome para diferenciar.`,
+          `O nome da medicação não pode ser alterado ("${original.medicamento}", ID ${args.id}) — nada foi gravado. Estoque, receitas e histórico referenciam a medicação pelo nome; se precisar de outro nome, desative esta e cadastre uma nova (ela ganha um ID novo).`,
         );
       }
       const prep = prepararMedicamento(args);
       const statusAtual = original.status.trim() || "inativo";
-      const valoresAF: (string | number)[] = [
-        args.nome,
+      const valoresBF: (string | number)[] = [
         args.dose,
         args.cpPorDose ?? original.cpPorDose,
         prep.horarios,
@@ -2031,24 +2128,29 @@ export const Actions = {
       const resultado = await criarOperacao(
         ctx,
         "edicao-medicamento",
-        `Edição de ${original.medicamento} (${prep.horarios})`,
+        `Edição de ${original.medicamento} (ID ${args.id}, ${prep.horarios})`,
         (operacaoId) =>
           [
-            `Edite uma medicação já cadastrada na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Edite uma medicação já cadastrada na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). A linha é localizada pelo ID ${args.id} na coluna Q (chave do cadastro), nunca só pelo nome.`,
             ``,
-            `1. Leia "Medicações!A1:P100" e ache a linha (número R, contando o cabeçalho) cujo medicamento na coluna A é "${original.medicamento}" (comparando sem espaços nas pontas e sem diferenciar maiúsculas). Se não achar, NÃO grave nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Não achei ${original.medicamento} no cadastro; nada foi gravado." e pare. Se existir OUTRA linha com o medicamento "${args.nome}" na coluna A, também NÃO grave nada e registre a falha "Já existe ${args.nome} no cadastro; nada foi gravado.".`,
-            `2. Escreva na MESMA linha R, com spreadsheets values update e valueInputOption "RAW", exatamente estes ranges e valores (números como NÚMERO no JSON, sem aspas): range "Medicações!A{R}:F{R}", values: ${JSON.stringify([valoresAF])} (Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado);${prep.consumoCpDia !== null ? ` range "Medicações!H{R}:I{R}", values: ${JSON.stringify([[prep.consumoCpDia, prep.totalDia]])} (Consumo cp/dia, Total dia);` : ` NÃO escreva nas colunas C, H nem I além do valor de Cp por dose já incluído acima exatamente como está na linha (cp em branco na edição mantém cp, consumo e total atuais);`} range "Medicações!K{R}", values: ${JSON.stringify([[prep.susTexto]])} (SUS); range "Medicações!O{R}:P{R}", values: ${JSON.stringify([[args.frequencia === "semanal" ? "" : (args.intervaloHoras ?? ""), prep.inicio]])} (Intervalo (horas), Horário de início). NÃO toque na coluna G (Status fica "${statusAtual}"), nem na J (Observação), nem nas colunas L:N (processo SUS), nem em nenhuma outra linha ou aba. Não crie linha nova e não apague linha nenhuma.`,
+            `1. Leia "Medicações!A1:Q100" e ache a linha (número R, contando o cabeçalho) cujo ID na coluna Q é ${args.id}. Se não achar, NÃO grave nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Não achei a medicação de ID ${args.id} no cadastro; nada foi gravado." e pare. Se o medicamento na coluna A dessa linha não for "${original.medicamento}" (comparando sem espaços nas pontas e sem diferenciar maiúsculas), também NÃO grave nada e registre a falha "O ID ${args.id} não é de ${original.medicamento} na planilha; nada foi gravado. Atualize a tela e tente de novo.".`,
+            `2. Escreva na MESMA linha R, com spreadsheets values update e valueInputOption "RAW", exatamente estes ranges e valores (números como NÚMERO no JSON, sem aspas): range "Medicações!B{R}:F{R}", values: ${JSON.stringify([valoresBF])} (Dose, Cp por dose, Horários, Frequência, Controlado);${prep.consumoCpDia !== null ? ` range "Medicações!H{R}:I{R}", values: ${JSON.stringify([[prep.consumoCpDia, prep.totalDia]])} (Consumo cp/dia, Total dia);` : ` NÃO escreva nas colunas C, H nem I além do valor de Cp por dose já incluído acima exatamente como está na linha (cp em branco na edição mantém cp, consumo e total atuais);`} range "Medicações!K{R}", values: ${JSON.stringify([[prep.susTexto]])} (SUS); range "Medicações!O{R}:P{R}", values: ${JSON.stringify([[args.frequencia === "semanal" ? "" : (args.intervaloHoras ?? ""), prep.inicio]])} (Intervalo (horas), Horário de início). NÃO toque na coluna A (o nome "${original.medicamento}" não muda: outras abas referenciam a medicação pelo nome), nem na G (Status fica "${statusAtual}"), nem na J (Observação), nem nas colunas L:N (processo SUS), nem na Q (ID ${args.id} fica como está), nem em nenhuma outra linha ou aba. Não crie linha nova e não apague linha nenhuma.`,
             `3. Leia a linha R de volta para confirmar que gravou. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida a linha de "${args.nome}" com Horários "${prep.horarios}", Status "${statusAtual}", Intervalo (horas) "${prep.intervaloTexto}" e Horário de início "${prep.inicio}".`,
+            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida a linha de ID ${args.id} ("${original.medicamento}") com Horários "${prep.horarios}", Status "${statusAtual}", Intervalo (horas) "${prep.intervaloTexto}" e Horário de início "${prep.inicio}".`,
             ``,
             instrucoesLeitura(),
           ].join("\n"),
         {
-          medicamento: args.nome,
+          medicamento: original.medicamento,
           verificacao: {
             tipo: "medicamento-presente",
-            medicamento: args.nome,
-            campos: { ...prep.camposVerificacao, status: statusAtual },
+            medicamento: original.medicamento,
+            id: String(args.id),
+            campos: {
+              ...prep.camposVerificacao,
+              status: statusAtual,
+              id: String(args.id),
+            },
           },
         },
       );
@@ -2059,14 +2161,15 @@ export const Actions = {
   // Desativar/reativar medicação (1.8.0, só quem cuida): desativar
   // marca Status inativo na linha — sai da Hoje, dos lembretes e dos
   // avisos, com histórico e estoque preservados; reativar volta para
-  // ativo. A linha nunca é apagada aqui (excluir definitivo é ação
-  // separada, só de medicamento já inativo). Só conclui com a
-  // releitura mostrando o Status novo.
+  // ativo. A linha é localizada pelo ID (1.9.0, coluna Q) e nunca é
+  // apagada aqui (excluir definitivo é ação separada, só de
+  // medicamento já inativo). Só conclui com a releitura mostrando o
+  // Status novo na linha do ID.
   definirStatusMedicamento: defineAction({
     description:
-      "Desativa (Status inativo) ou reativa (Status ativo) uma medicação na aba Medicações da planilha (só quem cuida), gravando só a célula do Status pelo agente e relendo a planilha para confirmar. Desativar tira da Hoje, dos lembretes e dos avisos, preservando histórico e estoque; a linha não é apagada.",
+      "Desativa (Status inativo) ou reativa (Status ativo) uma medicação na aba Medicações da planilha (só quem cuida), localizada pelo ID incremental (coluna Q), gravando só a célula do Status pelo agente e relendo a planilha para confirmar. Desativar tira da Hoje, dos lembretes e dos avisos, preservando histórico e estoque; a linha não é apagada.",
     request: z.object({
-      nome: z.string().trim().min(1).max(200),
+      id: z.number().int().positive(),
       status: z.enum(["ativo", "inativo"]),
     }),
     response: z.object({ operacaoId: z.number() }),
@@ -2076,32 +2179,30 @@ export const Actions = {
         "Desativar e reativar medicação fica com quem cuida: nesta instalação (quem toma) o cadastro não pode ser alterado.",
       );
       const atual = await lerSnapshot(ctx);
-      const med = atual?.dados.medicacoes.find(
-        (m) => slugTexto(m.medicamento) === slugTexto(args.nome),
-      );
+      const med = medicacaoPorId(atual?.dados, args.id);
       if (!med) {
         throw new Error(
-          `Não achei "${args.nome}" no cadastro atual — nada foi gravado. Toque em Atualizar e tente de novo.`,
+          `Não achei a medicação de ID ${args.id} no cadastro atual — nada foi gravado. Toque em Atualizar e tente de novo.`,
         );
       }
       if (med.status.trim().toLowerCase() === args.status) {
         throw new Error(
-          `"${med.medicamento}" já está ${args.status} — nada foi gravado.`,
+          `"${med.medicamento}" (ID ${args.id}) já está ${args.status} — nada foi gravado.`,
         );
       }
       const verbo = args.status === "inativo" ? "Desativar" : "Reativar";
       return criarOperacao(
         ctx,
         "status-medicamento",
-        `${verbo} ${med.medicamento}`,
+        `${verbo} ${med.medicamento} (ID ${args.id})`,
         (operacaoId) =>
           [
-            `${verbo} uma medicação na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `${verbo} uma medicação na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). A linha é localizada pelo ID ${args.id} na coluna Q (chave do cadastro), nunca só pelo nome.`,
             ``,
-            `1. Leia "Medicações!A1:P100" e ache a linha (número R, contando o cabeçalho) cujo medicamento na coluna A é "${med.medicamento}" (comparando sem espaços nas pontas e sem diferenciar maiúsculas). Se não achar, NÃO grave nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Não achei ${med.medicamento} no cadastro; nada foi gravado." e pare.`,
+            `1. Leia "Medicações!A1:Q100" e ache a linha (número R, contando o cabeçalho) cujo ID na coluna Q é ${args.id}. Se não achar, NÃO grave nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Não achei a medicação de ID ${args.id} no cadastro; nada foi gravado." e pare. Se o medicamento na coluna A dessa linha não for "${med.medicamento}" (comparando sem espaços nas pontas e sem diferenciar maiúsculas), também NÃO grave nada e registre a falha "O ID ${args.id} não é de ${med.medicamento} na planilha; nada foi gravado. Atualize a tela e tente de novo.".`,
             `2. Escreva SOMENTE a célula do Status: spreadsheets values update, range "Medicações!G{R}", valueInputOption "RAW", values: ${JSON.stringify([[args.status]])}. Não toque em nenhuma outra célula, linha ou aba, e NÃO apague a linha — ${args.status === "inativo" ? "desativar só marca o Status inativo, preservando histórico e estoque" : "reativar só volta o Status para ativo"}.`,
             `3. Leia a célula de volta para confirmar que gravou. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida a linha de "${med.medicamento}" com Status "${args.status}".`,
+            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida a linha de ID ${args.id} ("${med.medicamento}") com Status "${args.status}".`,
             ``,
             instrucoesLeitura(),
           ].join("\n"),
@@ -2110,7 +2211,8 @@ export const Actions = {
           verificacao: {
             tipo: "medicamento-presente",
             medicamento: med.medicamento,
-            campos: { status: args.status },
+            id: String(args.id),
+            campos: { status: args.status, id: String(args.id) },
           },
         },
       );
@@ -2119,15 +2221,17 @@ export const Actions = {
 
   // Excluir medicação definitivamente (1.8.0, só quem cuida): só de
   // medicamento já inativo, com confirmação explícita na tela
-  // mostrando o nome — aí sim a linha da aba Medicações é apagada.
-  // Histórico (Movimentos) e Estoque não são tocados. Só conclui com
-  // a releitura mostrando a linha fora do cadastro (verificação
-  // medicamento-ausente).
+  // mostrando o nome — aí sim a linha da aba Medicações é apagada,
+  // localizada pelo ID (1.9.0, coluna Q). O ID excluído nunca é
+  // reutilizado: a chave "próximo ID de medicação" da Config não é
+  // tocada. Histórico (Movimentos) e Estoque não são tocados. Só
+  // conclui com a releitura mostrando o ID fora do cadastro
+  // (verificação medicamento-ausente).
   excluirMedicamento: defineAction({
     description:
-      "Exclui definitivamente uma medicação já inativa da aba Medicações da planilha (só quem cuida), apagando a linha do cadastro pelo agente e relendo a planilha para confirmar que ela saiu. Medicamento ativo não pode ser excluído: primeiro desative. Histórico e estoque não são apagados.",
+      "Exclui definitivamente uma medicação já inativa da aba Medicações da planilha (só quem cuida), localizada pelo ID incremental (coluna Q), apagando a linha do cadastro pelo agente e relendo a planilha para confirmar que ela saiu. O ID excluído nunca é reutilizado (o próximo ID da Config não volta). Medicamento ativo não pode ser excluído: primeiro desative. Histórico e estoque não são apagados.",
     request: z.object({
-      nome: z.string().trim().min(1).max(200),
+      id: z.number().int().positive(),
     }),
     response: z.object({ operacaoId: z.number() }),
     async handler(ctx, args) {
@@ -2136,31 +2240,29 @@ export const Actions = {
         "Excluir medicação fica com quem cuida: nesta instalação (quem toma) o cadastro não pode ser alterado.",
       );
       const atual = await lerSnapshot(ctx);
-      const med = atual?.dados.medicacoes.find(
-        (m) => slugTexto(m.medicamento) === slugTexto(args.nome),
-      );
+      const med = medicacaoPorId(atual?.dados, args.id);
       if (!med) {
         throw new Error(
-          `Não achei "${args.nome}" no cadastro atual — nada foi apagado. Toque em Atualizar e tente de novo.`,
+          `Não achei a medicação de ID ${args.id} no cadastro atual — nada foi apagado. Toque em Atualizar e tente de novo.`,
         );
       }
       if (med.status.trim().toLowerCase() === "ativo") {
         throw new Error(
-          `"${med.medicamento}" está ativo — nada foi apagado. Desative primeiro; excluir definitivamente só aparece em medicamento inativo.`,
+          `"${med.medicamento}" (ID ${args.id}) está ativo — nada foi apagado. Desative primeiro; excluir definitivamente só aparece em medicamento inativo.`,
         );
       }
       return criarOperacao(
         ctx,
         "exclusao-medicamento",
-        `Excluir definitivamente ${med.medicamento}`,
+        `Excluir definitivamente ${med.medicamento} (ID ${args.id})`,
         (operacaoId) =>
           [
-            `Exclua definitivamente uma medicação inativa da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Exclua definitivamente uma medicação inativa na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). A linha é localizada pelo ID ${args.id} na coluna Q (chave do cadastro), nunca só pelo nome.`,
             ``,
-            `1. Leia "Medicações!A1:P100" e ache a linha (número R, contando o cabeçalho) cujo medicamento na coluna A é "${med.medicamento}" (comparando sem espaços nas pontas e sem diferenciar maiúsculas). Se não achar, NÃO apague nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Não achei ${med.medicamento} no cadastro; nada foi apagado." e pare. Se o Status (coluna G) dessa linha estiver "ativo", também NÃO apague nada e registre a falha "${med.medicamento} está ativo; nada foi apagado. Desative primeiro.".`,
-            `2. Apague SOMENTE essa linha da aba Medicações (deleteDimension da linha R na aba Medicações, ou o equivalente do conector para excluir a linha inteira). Não apague nem altere nenhuma outra linha, e não toque em nenhuma outra aba — histórico (Movimentos) e Estoque ficam exatamente como estão.`,
-            `3. Leia "Medicações!A1:P100" de volta e confira que "${med.medicamento}" não está mais na coluna A. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
-            `4. Dando certo, releia a planilha inteira depois da exclusão e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida que "${med.medicamento}" saiu do cadastro.`,
+            `1. Leia "Medicações!A1:Q100" e ache a linha (número R, contando o cabeçalho) cujo ID na coluna Q é ${args.id}. Se não achar, NÃO apague nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Não achei a medicação de ID ${args.id} no cadastro; nada foi apagado." e pare. Se o medicamento na coluna A dessa linha não for "${med.medicamento}" (comparando sem espaços nas pontas e sem diferenciar maiúsculas), também NÃO apague nada e registre a falha "O ID ${args.id} não é de ${med.medicamento} na planilha; nada foi apagado. Atualize a tela e tente de novo.". Se o Status (coluna G) dessa linha estiver "ativo", também NÃO apague nada e registre a falha "${med.medicamento} (ID ${args.id}) está ativo; nada foi apagado. Desative primeiro.".`,
+            `2. Apague SOMENTE essa linha da aba Medicações (deleteDimension da linha R na aba Medicações, ou o equivalente do conector para excluir a linha inteira). Não apague nem altere nenhuma outra linha, e não toque em nenhuma outra aba — histórico (Movimentos) e Estoque ficam exatamente como estão. NÃO mexa na chave "${CHAVE_PROXIMO_ID_MEDICACAO}" da Config: o ID ${args.id} nunca é reutilizado, e o próximo cadastro ganha um ID novo.`,
+            `3. Leia "Medicações!A1:Q100" de volta e confira que o ID ${args.id} não está mais na coluna Q. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `4. Dando certo, releia a planilha inteira depois da exclusão e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida que o ID ${args.id} ("${med.medicamento}") saiu do cadastro.`,
             ``,
             instrucoesLeitura(),
           ].join("\n"),
@@ -2169,6 +2271,7 @@ export const Actions = {
           verificacao: {
             tipo: "medicamento-ausente",
             medicamento: med.medicamento,
+            id: String(args.id),
           },
         },
       );

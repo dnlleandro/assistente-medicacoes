@@ -2263,7 +2263,7 @@ function derivarHorarios(med: Medicacao): HorariosDerivados {
   };
 }
 
-// Cadastro e edição de medicação (1.7.0/1.8.0, só quem cuida):
+// Cadastro e edição de medicação (1.7.0/1.8.0/1.9.0, só quem cuida):
 // formulário inline nesta tela, nunca popup — seção expansível para
 // cadastrar, aberto dentro do cartão para editar. Nome, dose, cp por
 // dose, intervalo em horas, horário de início, frequência (diária ou
@@ -2272,7 +2272,11 @@ function derivarHorarios(med: Medicacao): HorariosDerivados {
 // são calculados de intervalo + início dentro do dia e aparecem antes
 // de salvar, para conferência; salvar só conta como feito com a
 // releitura confirmando. Nome já cadastrado avisa aqui e não grava (o
-// servidor confere de novo). Na edição, cp por dose em branco mantém
+// servidor confere de novo). Na edição o nome vem DESATIVADO (1.9.0):
+// Estoque, Receitas e histórico referenciam a medicação pelo nome, e
+// a linha é localizada pelo ID incremental (coluna Q da planilha,
+// visível na listagem) — cadastro novo ganha sempre um ID novo, nunca
+// o de um excluído. Na edição, cp por dose em branco mantém
 // cp/consumo/total da linha (medicação sem comprimido, ex.: gotas),
 // e Status, observação e processo SUS não são tocados. Quem toma não
 // vê este formulário e o servidor recusa.
@@ -2492,7 +2496,7 @@ function FormularioMedicacao({
       medExistente
         ? await api.editarMedicamento({
             ...args,
-            nomeOriginal: medExistente.medicamento,
+            id: numeroPt(medExistente.id) ?? 0,
           })
         : await api.cadastrarMedicamento({
             ...args,
@@ -2503,8 +2507,8 @@ function FormularioMedicacao({
       setErro("");
       setSucesso(
         medExistente
-          ? `Salvando as alterações de ${nome.trim()} na planilha (${r.horarios}) e relendo para confirmar… pode levar um minuto.`
-          : `Gravando ${nome.trim()} na planilha (${r.horarios}) e relendo para confirmar… pode levar um minuto.`,
+          ? `Salvando as alterações de ${nome.trim()} (ID ${medExistente.id.trim()}) na planilha (${r.horarios}) e relendo para confirmar… pode levar um minuto.`
+          : `Gravando ${nome.trim()} na planilha com ID ${"id" in r ? r.id : "novo"} (${r.horarios}) e relendo para confirmar… pode levar um minuto.`,
       );
       acompanharOperacao();
     },
@@ -2558,6 +2562,11 @@ function FormularioMedicacao({
     }
     if (sus === null) {
       return setErro("Informe se é medicamento do SUS: sim ou não.");
+    }
+    if (medExistente && numeroPt(medExistente.id) === null) {
+      return setErro(
+        "O ID desta medicação ainda não foi lido da planilha — toque em Atualizar e tente de novo. Nada foi gravado.",
+      );
     }
     setErro("");
     salvar.mutate({
@@ -2639,6 +2648,12 @@ function FormularioMedicacao({
         <div className="flex items-center justify-between gap-3">
           <h4 className="text-base font-bold">
             ✏️ Editar {medExistente.medicamento}
+            {medExistente.id.trim() && (
+              <span className="text-[var(--dim)]">
+                {" "}
+                · ID {medExistente.id.trim()}
+              </span>
+            )}
           </h4>
           <button
             type="button"
@@ -2680,11 +2695,26 @@ function FormularioMedicacao({
               id={`${idBase}-nome`}
               {...FIELDS.cadastrarMedicamento.nome}
               value={nome}
-              disabled={ocupado}
+              disabled={ocupado || Boolean(medExistente)}
+              aria-describedby={
+                medExistente ? `${idBase}-nome-ajuda` : undefined
+              }
               onChange={(e) => setNome(e.target.value)}
               placeholder="Ex.: Nome do medicamento"
               className={classeInput}
             />
+            {medExistente && (
+              <p
+                id={`${idBase}-nome-ajuda`}
+                className="mt-1.5 text-sm text-[var(--dim)]"
+              >
+                🔒 O nome não muda na edição: estoque, receitas e
+                histórico referenciam a medicação pelo nome. A chave do
+                cadastro é o ID {medExistente.id.trim() || "—"}. Para
+                outro nome, desative esta e cadastre uma nova — ela
+                ganha um ID novo.
+              </p>
+            )}
             {duplicado && (
               <p className="mt-1.5 text-sm font-medium text-[#a33b3b]" role="alert">
                 ⚠️ Já existe “{duplicado.medicamento}” no cadastro — salvar
@@ -2854,15 +2884,6 @@ function FormularioMedicacao({
                   recalculados antes de salvar.
                 </p>
               )}
-              {nome.trim() &&
-                nome.trim().toLowerCase() !==
-                  medExistente.medicamento.trim().toLowerCase() && (
-                  <p className="font-medium text-[#a33b3b]" role="alert">
-                    ⚠️ O nome vai mudar de “{medExistente.medicamento}” para
-                    “{nome.trim()}”: estoque, receitas e histórico continuam
-                    registrados com o nome antigo.
-                  </p>
-                )}
               {!cpPorDose.trim() && (
                 <p className="text-[var(--dim)]">
                   Cp por dose em branco mantém o cp, o consumo e o total que
@@ -2967,13 +2988,20 @@ function MedicamentoItem({
     // Sem invalidação automática do SDK: sucesso de mutação não pode
     // marcar as consultas como velhas nem fazer a tela buscar sozinha.
     meta: { skipAutoInvalidate: true },
-    mutationFn: async (tipo: "desativar" | "reativar" | "excluir") =>
-      tipo === "excluir"
-        ? await api.excluirMedicamento({ nome: med.medicamento })
+    mutationFn: async (tipo: "desativar" | "reativar" | "excluir") => {
+      const id = numeroPt(med.id);
+      if (id === null) {
+        throw new Error(
+          "O ID desta medicação ainda não foi lido da planilha — toque em Atualizar e tente de novo. Nada foi gravado.",
+        );
+      }
+      return tipo === "excluir"
+        ? await api.excluirMedicamento({ id })
         : await api.definirStatusMedicamento({
-            nome: med.medicamento,
+            id,
             status: tipo === "desativar" ? "inativo" : "ativo",
-          }),
+          });
+    },
     onSuccess: (r, tipo) => {
       setOperacaoId(r.operacaoId);
       setAcao(tipo);
@@ -3015,6 +3043,14 @@ function MedicamentoItem({
     >
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-base font-extrabold">{med.medicamento}</h3>
+        {med.id.trim() && (
+          <span
+            className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-xs font-bold text-[var(--on-accent)]"
+            aria-label={`ID ${med.id.trim()}`}
+          >
+            ID {med.id.trim()}
+          </span>
+        )}
         <span
           className={`rounded-full px-2 py-0.5 text-xs font-bold ${
             ativo
@@ -3115,7 +3151,8 @@ function MedicamentoItem({
       {confirmacao === "desativar" && (
         <div className="mt-3 rounded-xl bg-[var(--bg)] p-4" role="alert">
           <p className="text-sm">
-            Desativar <strong>{med.medicamento}</strong>? Sai da Hoje, dos
+            Desativar <strong>{med.medicamento}</strong>
+            {med.id.trim() ? ` (ID ${med.id.trim()})` : ""}? Sai da Hoje, dos
             lembretes e dos avisos. Histórico e estoque ficam, e dá para
             reativar depois.
           </p>
@@ -3143,9 +3180,11 @@ function MedicamentoItem({
       {confirmacao === "excluir" && (
         <div className="mt-3 rounded-xl bg-[#fde8e8] p-4" role="alert">
           <p className="text-sm">
-            Excluir definitivamente <strong>{med.medicamento}</strong>? Apaga
-            a linha do cadastro na planilha e não dá para desfazer pela tela.
-            Histórico e estoque não são apagados.
+            Excluir definitivamente <strong>{med.medicamento}</strong>
+            {med.id.trim() ? ` (ID ${med.id.trim()})` : ""}? Apaga a linha
+            do cadastro na planilha e não dá para desfazer pela tela. O ID{" "}
+            {med.id.trim()} nunca é reutilizado: um cadastro novo ganha
+            sempre um ID novo. Histórico e estoque não são apagados.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
@@ -3235,6 +3274,15 @@ function MedicamentosCadastrados({
               medicamento semanal mostra o dia da semana.
             </p>
             <p>
+              Cada medicamento tem um <strong>ID</strong> próprio (selo ao
+              lado do nome), que é a chave do cadastro: editar, desativar,
+              reativar e excluir localizam a linha pelo ID. Cadastro novo
+              ganha sempre um ID novo — o ID de um medicamento excluído
+              nunca é reutilizado. Na edição, o{" "}
+              <strong>nome fica desativado</strong>: estoque, receitas e
+              histórico referenciam a medicação pelo nome.
+            </p>
+            <p>
               <strong>Desativar</strong> marca o medicamento como inativo:
               sai da Hoje, dos lembretes e dos avisos, com histórico e
               estoque preservados. Inativos ficam recolhidos no fim da
@@ -3268,7 +3316,7 @@ function MedicamentosCadastrados({
 
       {ativos.map((med, i) => (
         <MedicamentoItem
-          key={`${med.medicamento}-${i}`}
+          key={med.id.trim() ? `id-${med.id.trim()}` : `${med.medicamento}-${i}`}
           med={med}
           dados={dados}
           operacoes={operacoes}
@@ -3307,7 +3355,7 @@ function MedicamentosCadastrados({
           {inativosExpandidos &&
             inativos.map((med, i) => (
               <MedicamentoItem
-                key={`${med.medicamento}-${i}`}
+                key={med.id.trim() ? `id-${med.id.trim()}` : `${med.medicamento}-${i}`}
                 med={med}
                 dados={dados}
                 operacoes={operacoes}

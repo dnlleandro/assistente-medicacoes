@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.0 — 20/12/2026
+
+- ID incremental como chave do cadastro, nunca reutilizado; nome
+  desativado na edição. Código: e6db96ce.
+
 ## 1.8.0 — 20/12/2026
 
 - Editar e desativar medicação; excluir definitivo só em inativo,

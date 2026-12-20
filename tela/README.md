@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.8.0
+# Código-fonte de referência da tela — skill 1.9.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -87,11 +87,26 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     estoque não são apagados). Tudo só conclui com a releitura
     confirmando. Quem toma não vê o menu Medicações nem essas ações,
     e o servidor recusa.
+  - ID incremental como chave (1.9.0): a coluna Q ("ID") da aba
+    Medicações guarda um ID único por cadastro, visível na listagem
+    (selo ao lado do nome). Editar, desativar, reativar e excluir
+    localizam a linha pelo ID, nunca só pelo nome. Cadastro novo pega
+    o valor da chave "próximo ID de medicação" da Config, grava na
+    linha e incrementa a chave na mesma operação (releitura confere
+    linha com o ID e Config incrementada); ID de medicamento excluído
+    nunca é reutilizado — excluir não mexe na chave, e sem a chave
+    válida lida o cadastro novo não grava. Na edição o campo nome vem
+    desativado, com explicação, e o servidor recusa nome diferente do
+    cadastro: Estoque, Receitas, Movimentos e Infusões referenciam a
+    medicação pelo nome. Para outro nome, desativa-se e cadastra-se
+    uma nova, com ID novo. Pré-requisito na planilha: coluna Q "ID"
+    preenchida nas linhas existentes e a chave do próximo ID na
+    Config (migração feita uma vez, com backup, fora da tela).
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `5b60e24a`
+## Código de conferência do fonte: `e6db96ce`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,
