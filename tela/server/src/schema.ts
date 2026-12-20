@@ -48,7 +48,8 @@ export const atualizacaoAssistente = sqliteTable("atualizacao_assistente", {
     .default(true),
 });
 
-// Escritas pedidas na tela (compra, receita, exame, infusão) executadas
+// Escritas pedidas na tela (compra, receita, exame, infusão, cadastro
+// de medicação) executadas
 // pelo agente na planilha; a tela acompanha o andamento por aqui. Desde a
 // v3.0 (19/12/2026) exames e infusão também moram na planilha (abas Exames
 // e Infusões): este banco guarda só o retrato (snapshot) e as operações.
@@ -67,6 +68,7 @@ export const operacoes = sqliteTable("operacoes", {
       "exame-arquivo",
       "confirmacao-dose",
       "configuracoes-notificacao",
+      "cadastro-medicamento",
     ],
   }).notNull(),
   detalhe: text("detalhe").notNull(),

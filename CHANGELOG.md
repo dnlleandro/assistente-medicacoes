@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0 — 20/12/2026
+
+- Cadastrar medicação na tela Medicações, só quem cuida: intervalo +
+  horário de início calculam os horários. Código: e655f33a.
+
 ## 1.6.1 — 20/12/2026
 
 - Listagem de medicamentos vira menu próprio "Medicações", ao lado de

@@ -1,6 +1,6 @@
 {
-  "versao": "1.6.1",
-  "codigoFonte": "06fe20ab",
+  "versao": "1.7.0",
+  "codigoFonte": "e655f33a",
   "comoCalcular": "SHA-256 (8 primeiros hex) sobre os arquivos de 'arquivosCodigo' em ordem alfabética, cada um precedido do caminho relativo e de um byte zero, seguido do conteúdo e de um byte zero. Arquivos de configuração, README e MANIFESTO ficam fora.",
   "arquivosCodigo": [
     "bunfig.toml",
@@ -32,7 +32,7 @@
     "bunfig.toml": "77c99038fe2cbbdb274e3b324fc20cd0a02a3d3c1db2674d8703e0d2c8b7145e",
     "client/build.mjs": "e828666e5d505cbc481c7ddddd0d16000832fc26faf4177f3e312db2fdf1c4cc",
     "client/index.html": "be20bb0ad81cfe57b58c9de2168268702d05bd91bfdfae724412fb03c502ce58",
-    "client/src/App.tsx": "71369803408e34af4454c08f9edc956fdb2ba46dadcbd6ca7d4a506cd2a66df4",
+    "client/src/App.tsx": "1ae044b70b6c7f0cafb9cbebe46b34cab574157516dd45ef25f704988ef5b036",
     "client/src/api.ts": "b37eff4d0ae161ae983d7fe49eab48f352dd64b832deb93d6298d7e689885f69",
     "client/src/globals.d.ts": "35d26ea66c86da9701e4f4b467913481ffeae910761cea34c775c5dacb7f8eaa",
     "client/src/main.tsx": "300d8cb852036ce595743f0941fe91a34f16714730d40718ff6712e6d9253b2a",
@@ -49,8 +49,8 @@
     "drizzle/0009_executor_atualizacao_progresso_e_tentativas.sql": "1a8dde39fe0ca125c1e249501212bd8f37148361cbb695667654a409f2ec329c",
     "drizzle/0010_compatibilidade_atualizacao_esquema_e_resultado.sql": "eb87b70a9895b9ac021d5dc925fa2c0765d4bfa065ae2f485400d6b4bb8460c9",
     "drizzle/0011_renomeia_administracao_para_configuracoes.sql": "19d613d9f4620853c5283c60eef1e9fd7f9d57836aba63e42e9ef543618dde74",
-    "server/src/actions.ts": "1f21a01fc48e1334e95b492495816793cd946877ad94f54d0e4d485930fc45b9",
-    "server/src/schema.ts": "5698d7af00b950dc5af0a10d6f09f3768767037ef5b7c904dac05075054b4d25",
+    "server/src/actions.ts": "bbd9138aa19f62d8e9195f03e053d9614c46335e16e64978a7f04bff489d0c07",
+    "server/src/schema.ts": "4d4c2ee02e983cbcde0f2106e267d6c949740f6e1b0a0a600411a232ce19555d",
     "server/tsconfig.json": "5698f6c130a85287640ab69e8ea859d49aba21266333a68494afc52e92c335a5",
     "tsconfig.base.json": "1000b5fb48cee172a53a1ad37c821330b3f48b227f4fc580070b393e1d80ba1f"
   },

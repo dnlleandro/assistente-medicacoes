@@ -917,7 +917,11 @@ export function App() {
           />
         )}
         {dados && QUEM_CUIDA && aba === "medicamentos" && (
-          <MedicamentosCadastrados dados={dados} />
+          <MedicamentosCadastrados
+            dados={dados}
+            operacoes={operacoes}
+            acompanharOperacao={acompanharOperacao}
+          />
         )}
 
         <footer className="pt-8 pb-safe text-center">
@@ -2170,16 +2174,19 @@ function Configuracoes({
 }
 
 // ---- Medicações (1.6.0 como tela dentro das Configurações; menu
-// próprio ao lado das Configurações na 1.6.1, só quem cuida) ----
+// próprio ao lado das Configurações na 1.6.1; cadastro de medicação
+// nova na 1.7.0 — tudo só quem cuida) ----
 // Listagem do cadastro (aba Medicações da planilha): dose, cp por
 // dose, intervalo, horário de início e horários de cada medicamento.
-// Intervalo e horário de início ainda
-// não são colunas da planilha: são derivados dos horários para
-// exibição — o início é o primeiro horário do dia e o intervalo é a
-// diferença entre os horários quando ela é regular; sem diferença
-// regular, "irregular"; semanal mostra o dia da semana. Nesta parte a
-// tela é somente leitura: cadastrar medicamento novo, editar horários
-// e ativar/desativar entram na moldagem seguinte desta mesma tela.
+// Intervalo e horário de início são colunas da planilha (O/P) desde a
+// 1.7.0; cadastro antigo sem essas colunas preenchidas deriva os dois
+// dos horários para exibição — o início é o primeiro horário do dia e
+// o intervalo é a diferença entre os horários quando ela é regular;
+// sem diferença regular, "irregular"; semanal mostra o dia da semana.
+// Cadastrar medicação nova é a seção expansível no topo desta tela
+// (nunca popup): os horários são calculados de intervalo + início
+// dentro do dia e mostrados antes de salvar, para conferência.
+// Editar horários e ativar/desativar entram na moldagem seguinte.
 interface HorariosDerivados {
   inicio: string;
   intervalo: string;
@@ -2210,34 +2217,533 @@ function derivarHorarios(med: Medicacao): HorariosDerivados {
       (d) => minusculas.includes(d) || minusculas.includes(d.replace("ç", "c")),
     );
     return {
-      inicio: primeiro?.rotulo ?? "—",
+      inicio: med.horarioInicio.trim() || primeiro?.rotulo || "—",
       intervalo: dia ? `1x por semana · ${dia}` : "1x por semana",
       horarios: texto || "—",
     };
   }
   if (!primeiro) {
     return {
-      inicio: "—",
+      inicio: med.horarioInicio.trim() || "—",
       intervalo: med.frequencia.trim() || "—",
       horarios: texto || "sem horário cadastrado",
     };
   }
   const horarios = unicos.map((h) => h.rotulo).join(" · ");
+  // Colunas O/P preenchidas (cadastro feito pela tela desde a 1.7.0):
+  // intervalo e início vêm do cadastro, não da derivação.
+  const intervaloColuna = numeroPt(med.intervaloHoras);
+  if (intervaloColuna !== null && intervaloColuna > 0) {
+    return {
+      inicio: med.horarioInicio.trim() || primeiro.rotulo,
+      intervalo: formatarIntervalo(Math.round(intervaloColuna * 60)),
+      horarios,
+    };
+  }
   if (unicos.length === 1) {
-    return { inicio: primeiro.rotulo, intervalo: "1x ao dia", horarios };
+    return {
+      inicio: med.horarioInicio.trim() || primeiro.rotulo,
+      intervalo: "1x ao dia",
+      horarios,
+    };
   }
   const diferencas = unicos
     .slice(1)
     .map((h, i) => h.minutos - (unicos[i]?.minutos ?? h.minutos));
   const regular = diferencas.every((d) => d === diferencas[0]);
   return {
-    inicio: primeiro.rotulo,
+    inicio: med.horarioInicio.trim() || primeiro.rotulo,
     intervalo: regular ? formatarIntervalo(diferencas[0] ?? 0) : "irregular",
     horarios,
   };
 }
 
-function MedicamentosCadastrados({ dados }: { dados: Snapshot }) {
+// Cadastro de medicação nova (1.7.0, só quem cuida): seção expansível
+// nesta tela, nunca popup. Nome, dose, cp por dose, intervalo em
+// horas, horário de início, frequência (diária ou semanal com o dia),
+// controlado sim/não sem pré-seleção e SUS sim/não também sem
+// pré-seleção. Os horários são calculados de intervalo + início
+// dentro do dia e aparecem antes de salvar, para conferência; salvar
+// grava a linha com Status ativo, consumo cp/dia e total dia
+// calculados, e só conta como feito com a releitura confirmando.
+// Nome já cadastrado avisa aqui e não grava (o servidor confere de
+// novo). Quem toma não vê esta seção e o servidor recusa.
+function calcularHorariosCadastro(
+  inicio: string,
+  intervaloHoras: number | null,
+  frequencia: "diaria" | "semanal",
+  diaSemana: string,
+): string[] | null {
+  const m = inicio.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const inicioMinutos = Number(m[1]) * 60 + Number(m[2]);
+  if (Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  const formatar = (minutos: number) =>
+    `${String(Math.floor(minutos / 60)).padStart(2, "0")}:${String(
+      Math.round(minutos % 60),
+    ).padStart(2, "0")}`;
+  if (frequencia === "semanal") {
+    return diaSemana ? [`${diaSemana} ${formatar(inicioMinutos)}`] : null;
+  }
+  if (intervaloHoras === null || intervaloHoras <= 0) return null;
+  const lista: string[] = [];
+  for (let t = inicioMinutos; t < 24 * 60; t += intervaloHoras * 60) {
+    lista.push(formatar(t));
+  }
+  return lista;
+}
+
+function CadastroMedicacao({
+  dados,
+  operacoes,
+  acompanharOperacao,
+}: {
+  dados: Snapshot;
+  operacoes: Dados["operacoes"];
+  acompanharOperacao: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [expandido, setExpandido] = useState(false);
+  const [nome, setNome] = useState("");
+  const [dose, setDose] = useState("");
+  const [cpPorDose, setCpPorDose] = useState("");
+  const [intervalo, setIntervalo] = useState("");
+  const [inicio, setInicio] = useState("");
+  const [frequencia, setFrequencia] = useState<"diaria" | "semanal">("diaria");
+  const [diaSemana, setDiaSemana] = useState("");
+  // Controlado e SUS sem pré-seleção: null até quem cuida escolher.
+  const [controlado, setControlado] = useState<boolean | null>(null);
+  const [sus, setSus] = useState<boolean | null>(null);
+  const [erro, setErro] = useState("");
+  const [sucesso, setSucesso] = useState("");
+  const [operacaoId, setOperacaoId] = useState<number | null>(null);
+
+  const cp = numeroPt(cpPorDose);
+  const intervaloHoras = numeroPt(intervalo);
+  const horariosCalculados = calcularHorariosCadastro(
+    inicio,
+    intervaloHoras,
+    frequencia,
+    diaSemana,
+  );
+  const doses = horariosCalculados?.length ?? 0;
+  const consumoCpDia =
+    cp !== null && doses > 0
+      ? frequencia === "semanal"
+        ? Math.round((cp / 7) * 10000) / 10000
+        : cp * doses
+      : null;
+  const duplicado = nome.trim()
+    ? dados.medicacoes.find(
+        (m) =>
+          m.medicamento.trim().toLowerCase() === nome.trim().toLowerCase(),
+      )
+    : undefined;
+  const salvando =
+    operacaoId !== null &&
+    operacoes.some((op) => op.id === operacaoId && op.status === "pendente");
+
+  const limpar = () => {
+    setNome("");
+    setDose("");
+    setCpPorDose("");
+    setIntervalo("");
+    setInicio("");
+    setFrequencia("diaria");
+    setDiaSemana("");
+    setControlado(null);
+    setSus(null);
+  };
+
+  // O cadastro só vira sucesso quando a operação conclui — o servidor
+  // só conclui com a releitura mostrando a linha nova na planilha.
+  useEffect(() => {
+    if (operacaoId === null) return;
+    const op = operacoes.find((o) => o.id === operacaoId);
+    if (!op || op.status === "pendente") return;
+    if (op.status === "concluida") {
+      setSucesso(
+        "✅ Medicação cadastrada e conferida na releitura da planilha. Ela já aparece na listagem abaixo.",
+      );
+      setErro("");
+      limpar();
+    } else {
+      setErro(
+        op.erro ??
+          "Não consegui confirmar o cadastro na planilha. Confira a planilha antes de tentar de novo, para não cadastrar duas vezes.",
+      );
+    }
+    setOperacaoId(null);
+  }, [operacoes, operacaoId]);
+
+  const salvar = useMutation({
+    // Sem invalidação automática do SDK: sucesso de mutação não pode
+    // marcar as consultas como velhas nem fazer a tela buscar sozinha.
+    meta: { skipAutoInvalidate: true },
+    mutationFn: (args: {
+      nome: string;
+      dose: string;
+      cpPorDose: number;
+      intervaloHoras: number | null;
+      horarioInicio: string;
+      frequencia: "diaria" | "semanal";
+      diaSemana:
+        | "segunda"
+        | "terça"
+        | "quarta"
+        | "quinta"
+        | "sexta"
+        | "sábado"
+        | "domingo"
+        | null;
+      controlado: boolean;
+      sus: boolean;
+    }) => api.cadastrarMedicamento(args),
+    onSuccess: (r) => {
+      setOperacaoId(r.operacaoId);
+      setErro("");
+      setSucesso(
+        `Gravando ${nome.trim()} na planilha (${r.horarios}) e relendo para confirmar… pode levar um minuto.`,
+      );
+      acompanharOperacao();
+    },
+    onError: (e) => {
+      setSucesso("");
+      setErro(
+        e instanceof Error
+          ? e.message
+          : "Não consegui cadastrar a medicação. Tente de novo.",
+      );
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["dados"] }),
+  });
+  const ocupado = salvando || salvar.isPending;
+
+  function enviar(evento: React.FormEvent) {
+    evento.preventDefault();
+    setSucesso("");
+    if (!nome.trim()) return setErro("Informe o nome da medicação.");
+    if (duplicado) {
+      return setErro(
+        `Já existe "${duplicado.medicamento}" no cadastro — nada foi gravado. Se for outra dose do mesmo medicamento, inclua a dose no nome para diferenciar.`,
+      );
+    }
+    if (!dose.trim()) return setErro("Informe a dose (ex.: 150 mg).");
+    if (cp === null || cp <= 0) {
+      return setErro("Informe quantos comprimidos por dose (ex.: 1 ou 0,5).");
+    }
+    if (
+      frequencia === "diaria" &&
+      (intervaloHoras === null || intervaloHoras < 0.25 || intervaloHoras > 24)
+    ) {
+      return setErro("Informe o intervalo em horas (ex.: 6, 8, 12 ou 24).");
+    }
+    if (!inicio) return setErro("Informe o horário de início.");
+    if (frequencia === "semanal" && !diaSemana) {
+      return setErro("Escolha o dia da semana da medicação semanal.");
+    }
+    if (!horariosCalculados) {
+      return setErro("Confira o horário de início e o intervalo.");
+    }
+    if (controlado === null) {
+      return setErro("Informe se é medicamento controlado: sim ou não.");
+    }
+    if (sus === null) {
+      return setErro("Informe se é medicamento do SUS: sim ou não.");
+    }
+    setErro("");
+    salvar.mutate({
+      nome: nome.trim(),
+      dose: dose.trim(),
+      cpPorDose: cp,
+      intervaloHoras: frequencia === "semanal" ? null : intervaloHoras,
+      horarioInicio: inicio,
+      frequencia,
+      diaSemana:
+        frequencia === "semanal"
+          ? (diaSemana as
+              | "segunda"
+              | "terça"
+              | "quarta"
+              | "quinta"
+              | "sexta"
+              | "sábado"
+              | "domingo")
+          : null,
+      controlado,
+      sus,
+    });
+  }
+
+  const classeInput =
+    "mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2.5 disabled:opacity-50";
+  const escolhaSimNao = (
+    rotulo: string,
+    valor: boolean | null,
+    definir: (v: boolean) => void,
+  ) => (
+    <div>
+      <p className="text-sm font-semibold">{rotulo}</p>
+      <div
+        className="mt-1 grid grid-cols-2 gap-2"
+        role="group"
+        aria-label={`${rotulo}: sim ou não`}
+      >
+        {(
+          [
+            [true, "Sim"],
+            [false, "Não"],
+          ] as [boolean, string][]
+        ).map(([opcao, textoOpcao]) => (
+          <button
+            key={textoOpcao}
+            type="button"
+            aria-pressed={valor === opcao}
+            disabled={ocupado}
+            onClick={() => definir(opcao)}
+            className={`rounded-full py-2.5 font-bold disabled:opacity-50 ${
+              valor === opcao
+                ? "bg-[var(--accent)] text-[var(--on-accent)] ring-2 ring-[var(--accent-strong)]"
+                : "bg-[var(--bg)] text-[var(--dim)]"
+            }`}
+          >
+            {textoOpcao}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  return (
+    <section
+      aria-label="Cadastrar medicação"
+      className="rounded-[var(--radius)] bg-white p-5"
+    >
+      <button
+        type="button"
+        aria-expanded={expandido}
+        onClick={() => setExpandido((v) => !v)}
+        className="flex w-full items-center justify-between gap-3 text-left"
+      >
+        <span className="text-lg font-bold">➕ Cadastrar medicação</span>
+        <span
+          aria-hidden="true"
+          className="text-xl font-bold text-[var(--accent-strong)]"
+        >
+          {expandido ? "▾" : "▸"}
+        </span>
+      </button>
+      {!expandido && sucesso && (
+        <p className="mt-2 text-sm font-medium text-[#2e7d4f]" aria-live="polite">
+          {sucesso}
+        </p>
+      )}
+      {expandido && (
+        <form onSubmit={enviar} className="mt-3 space-y-3">
+          <div>
+            <label htmlFor="cad-nome" className="text-sm font-semibold">
+              Nome da medicação
+            </label>
+            <input
+              id="cad-nome"
+              {...FIELDS.cadastrarMedicamento.nome}
+              value={nome}
+              disabled={ocupado}
+              onChange={(e) => setNome(e.target.value)}
+              placeholder="Ex.: Nome do medicamento"
+              className={classeInput}
+            />
+            {duplicado && (
+              <p className="mt-1.5 text-sm font-medium text-[#a33b3b]" role="alert">
+                ⚠️ Já existe “{duplicado.medicamento}” no cadastro — salvar
+                não grava de novo. Se for outra dose do mesmo medicamento,
+                inclua a dose no nome para diferenciar.
+              </p>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="cad-dose" className="text-sm font-semibold">
+                Dose
+              </label>
+              <input
+                id="cad-dose"
+                {...FIELDS.cadastrarMedicamento.dose}
+                value={dose}
+                disabled={ocupado}
+                onChange={(e) => setDose(e.target.value)}
+                placeholder="Ex.: 150 mg"
+                className={classeInput}
+              />
+            </div>
+            <div>
+              <label htmlFor="cad-cp" className="text-sm font-semibold">
+                Cp por dose
+              </label>
+              <input
+                id="cad-cp"
+                {...FIELDS.cadastrarMedicamento.cpPorDose}
+                type="text"
+                inputMode="decimal"
+                value={cpPorDose}
+                disabled={ocupado}
+                onChange={(e) => setCpPorDose(e.target.value)}
+                placeholder="Ex.: 1"
+                className={classeInput}
+              />
+            </div>
+          </div>
+          <div>
+            <p className="text-sm font-semibold">Frequência</p>
+            <div
+              className="mt-1 grid grid-cols-2 gap-2"
+              role="group"
+              aria-label="Frequência: diária ou semanal"
+            >
+              {(
+                [
+                  ["diaria", "Diária"],
+                  ["semanal", "Semanal"],
+                ] as ["diaria" | "semanal", string][]
+              ).map(([opcao, textoOpcao]) => (
+                <button
+                  key={opcao}
+                  type="button"
+                  aria-pressed={frequencia === opcao}
+                  disabled={ocupado}
+                  onClick={() => setFrequencia(opcao)}
+                  className={`rounded-full py-2.5 font-bold disabled:opacity-50 ${
+                    frequencia === opcao
+                      ? "bg-[var(--accent)] text-[var(--on-accent)] ring-2 ring-[var(--accent-strong)]"
+                      : "bg-[var(--bg)] text-[var(--dim)]"
+                  }`}
+                >
+                  {textoOpcao}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {frequencia === "diaria" ? (
+              <div>
+                <label htmlFor="cad-intervalo" className="text-sm font-semibold">
+                  Intervalo (horas)
+                </label>
+                <input
+                  id="cad-intervalo"
+                  type="text"
+                  inputMode="decimal"
+                  value={intervalo}
+                  disabled={ocupado}
+                  onChange={(e) => setIntervalo(e.target.value)}
+                  placeholder="Ex.: 6"
+                  className={classeInput}
+                />
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="cad-dia" className="text-sm font-semibold">
+                  Dia da semana
+                </label>
+                <select
+                  id="cad-dia"
+                  aria-label="Dia da semana"
+                  value={diaSemana}
+                  disabled={ocupado}
+                  onChange={(e) => setDiaSemana(e.target.value)}
+                  className={classeInput}
+                >
+                  <option value="">Escolher…</option>
+                  {[
+                    "segunda",
+                    "terça",
+                    "quarta",
+                    "quinta",
+                    "sexta",
+                    "sábado",
+                    "domingo",
+                  ].map((dia) => (
+                    <option key={dia} value={dia}>
+                      {dia}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label htmlFor="cad-inicio" className="text-sm font-semibold">
+                Horário de início
+              </label>
+              <input
+                id="cad-inicio"
+                aria-label="Horário de início"
+                type="time"
+                value={inicio}
+                disabled={ocupado}
+                onChange={(e) => setInicio(e.target.value)}
+                className={classeInput}
+              />
+            </div>
+          </div>
+          <div
+            className="rounded-xl bg-[var(--bg)] px-3 py-3"
+            aria-live="polite"
+          >
+            {horariosCalculados ? (
+              <>
+                <p className="text-sm font-semibold">
+                  Horários calculados: {horariosCalculados.join(" · ")}
+                </p>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {frequencia === "semanal"
+                    ? `1 dose por semana${consumoCpDia !== null ? ` · consumo médio de ${formatarNumero(consumoCpDia)} cp/dia` : ""}. Confira antes de salvar.`
+                    : `${doses} ${doses === 1 ? "dose" : "doses"} por dia${consumoCpDia !== null ? ` · consumo de ${formatarNumero(consumoCpDia)} cp/dia` : ""}. Confira antes de salvar.`}
+                </p>
+              </>
+            ) : (
+              <p className="text-sm text-[var(--dim)]">
+                {frequencia === "semanal"
+                  ? "Escolha o dia da semana e o horário de início para ver o horário calculado."
+                  : "Informe o intervalo e o horário de início para ver os horários calculados dentro do dia."}
+              </p>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {escolhaSimNao("Controlado?", controlado, setControlado)}
+            {escolhaSimNao("Medicamento do SUS?", sus, setSus)}
+          </div>
+          {erro && (
+            <p className="text-sm font-medium text-[#a33b3b]" role="alert">
+              {erro}
+            </p>
+          )}
+          {sucesso && (
+            <p className="text-sm font-medium text-[#2e7d4f]" aria-live="polite">
+              {sucesso}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={ocupado || Boolean(duplicado)}
+            className="w-full rounded-full bg-[var(--accent)] py-3 font-bold text-[var(--on-accent)] disabled:opacity-50"
+          >
+            {ocupado ? "Salvando na planilha…" : "Salvar medicação"}
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+function MedicamentosCadastrados({
+  dados,
+  operacoes,
+  acompanharOperacao,
+}: {
+  dados: Snapshot;
+  operacoes: Dados["operacoes"];
+  acompanharOperacao: () => void;
+}) {
   const meds = dados.medicacoes;
   const ativos = meds.filter(
     (m) => m.status.trim().toLowerCase() === "ativo",
@@ -2261,13 +2767,14 @@ function MedicamentosCadastrados({ dados }: { dados: Snapshot }) {
           <BotaoInfo titulo="Medicações">
             <p>
               Esta listagem mostra o cadastro como está na planilha: dose,
-              cp por dose e horários. O <strong>horário de início</strong>{" "}
-              é o primeiro horário do dia e o <strong>intervalo</strong> é
-              a diferença entre os horários quando ela é regular (por
-              exemplo, 08:00, 14:00 e 20:00 = a cada 6 horas, começando
-              às 08:00). Horários sem diferença regular aparecem como
-              “irregular”, e medicamento semanal mostra o dia da semana.
-              Por enquanto a tela é somente leitura.
+              cp por dose, intervalo, horário de início e horários. No
+              cadastro novo, os <strong>horários são calculados</strong>{" "}
+              do intervalo + horário de início dentro do dia (por exemplo,
+              a cada 6 horas começando às 08:00 = 08:00, 14:00 e 20:00) e
+              aparecem para conferência antes de salvar. Cadastro antigo
+              sem intervalo/início gravados deriva os dois dos horários;
+              sem diferença regular, o intervalo aparece como “irregular”,
+              e medicamento semanal mostra o dia da semana.
             </p>
           </BotaoInfo>
         </div>
@@ -2277,6 +2784,12 @@ function MedicamentosCadastrados({ dados }: { dados: Snapshot }) {
             : `${ativos} ativo${ativos === 1 ? "" : "s"} · ${meds.length - ativos} inativo${meds.length - ativos === 1 ? "" : "s"}`}
         </p>
       </section>
+
+      <CadastroMedicacao
+        dados={dados}
+        operacoes={operacoes}
+        acompanharOperacao={acompanharOperacao}
+      />
 
       {meds.map((med, i) => {
         const derivado = derivarHorarios(med);
@@ -2302,6 +2815,11 @@ function MedicamentosCadastrados({ dados }: { dados: Snapshot }) {
               {controlado && (
                 <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
                   Controlado
+                </span>
+              )}
+              {ehSus(med) && (
+                <span className="rounded-full bg-[#dcfce7] px-2 py-0.5 text-xs font-bold text-[#166534]">
+                  SUS
                 </span>
               )}
               {med.frequencia.trim() && (
@@ -6368,7 +6886,10 @@ function Sobre({
             configuração: pausado, nenhum lembrete ou aviso sai. No menu
             Medicações, ao lado das Configurações, fica a listagem dos
             medicamentos cadastrados — dose, cp por dose, intervalo, horário
-            de início e horários — por enquanto somente leitura.
+            de início e horários — e o cadastro de medicação nova, com os
+            horários calculados do intervalo + horário de início e mostrados
+            para conferência antes de salvar; nome já cadastrado não grava
+            de novo.
           </p>
           <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e

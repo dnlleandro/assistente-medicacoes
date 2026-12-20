@@ -7,8 +7,9 @@
 // Exames e infusão também moram na planilha (abas Exames e Infusões); o
 // banco interno é só cache do retrato e registro de operações, nunca a
 // fonte. As escritas (compra, receita, exame, infusão, confirmação de
-// dose, o liga/desliga da notificação e a configuração de lembretes e
-// confirmações por bloco das Configurações) vão pelo agente,
+// dose, o liga/desliga da notificação, a configuração de lembretes e
+// confirmações por bloco das Configurações e o cadastro de medicação
+// nova do menu Medicações, só de quem cuida) vão pelo agente,
 // que escreve na planilha e depois relê chamando salvarSnapshot — a
 // operação só conta como concluída quando a releitura confirma.
 //
@@ -93,6 +94,12 @@ const medicacaoSchema = z.object({
   processoSusMeses: texto,
   receitaSus: texto,
   processoSusVenceEm: texto,
+  // Colunas O/P (1.7.0): intervalo em horas e horário de início do
+  // cadastro — os Horários (coluna D) são calculados deles dentro do
+  // dia. Cadastro antigo sem essas colunas preenchidas continua
+  // legível: a tela deriva intervalo/início dos Horários.
+  intervaloHoras: texto,
+  horarioInicio: texto,
 });
 
 const estoqueSchema = z.object({
@@ -389,9 +396,9 @@ function instrucoesLeitura(): string {
   return [
     `Leia a planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) com o conector Google Sheets:`,
     `/opt/hatch/bin/hatch_gws_cli sheets spreadsheets values get --params '{"spreadsheetId":"${PLANILHA_ID}","range":"<ABA>"}'`,
-    `para as abas: "Medicações!A1:N100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Config!A1:B100" e "Movimentos!A1:G1000".`,
+    `para as abas: "Medicações!A1:P100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Config!A1:B100" e "Movimentos!A1:G1000".`,
     `Depois chame a ação salvarSnapshot deste Space com os valores EXATAMENTE como estão nas células (texto, sem converter números, sem inventar nada), pulando a linha de cabeçalho de cada aba:`,
-    `- medicacoes: colunas Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em → medicamento, dose, cpPorDose, horarios, frequencia, controlado, status, consumoCpDia, totalDia, observacao, sus, processoSusMeses, receitaSus, processoSusVenceEm. Célula vazia ou ausente = "".`,
+    `- medicacoes: colunas Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em, Intervalo (horas), Horário de início → medicamento, dose, cpPorDose, horarios, frequencia, controlado, status, consumoCpDia, totalDia, observacao, sus, processoSusMeses, receitaSus, processoSusVenceEm, intervaloHoras, horarioInicio. Célula vazia ou ausente = "".`,
     `- estoque: Medicamento, Saldo registrado (cp), Consumo cp/dia, Dias restantes, Etiqueta → medicamento, saldoCp, consumoCpDia, diasRestantes, etiqueta.`,
     `- receitas: Medicamento, Controlado, Data emissão, Validade (dias), Vence em, Status, Foto, Observação, Médico, Segunda via, Tipo → medicamento, controlado, dataEmissao, validadeDias, venceEm, status, foto, observacao, medico, segundaVia, tipo. Pode haver várias linhas do mesmo medicamento (médicos diferentes, segunda via): traga todas, uma por linha. Tipo vazio continua vazio (receita antiga); não preencha por conta própria.`,
     `- exames: ID, Médico solicitante, Data solicitação, Validade (dias), Vence em, Tipo, Exames pedidos, Preparo, Status, Data realização, Laboratório, Requisição (link Drive), Resultado (link Drive), Observação → id, medico, dataSolicitacao, validadeDias, venceEm, tipo, exames, preparo, status, dataRealizacao, laboratorio, requisicaoLink, resultadoLink, observacao. Uma linha por requisição, todas as linhas com ID preenchido; "Exames pedidos" vem com as quebras de linha exatamente como na célula.`,
@@ -534,7 +541,14 @@ type Verificacao =
   | { tipo: "config-valor"; chave: string; valor: string }
   // Configuração de lembretes/confirmações (1.5.0): todas as chaves
   // gravadas precisam aparecer na Config relida com o valor esperado.
-  | { tipo: "config-valores"; valores: Record<string, string> };
+  | { tipo: "config-valores"; valores: Record<string, string> }
+  // Cadastro de medicação (1.7.0): a linha nova precisa aparecer na aba
+  // Medicações relida com os campos gravados.
+  | {
+      tipo: "medicamento-presente";
+      medicamento: string;
+      campos: Record<string, string>;
+    };
 
 function campoConfere(esperado: string, lido: string): boolean {
   const a = esperado.trim().replace(/\s+/g, " ").toLowerCase();
@@ -571,6 +585,20 @@ function verificacaoConfere(verificacao: Verificacao, dados: Snapshot): boolean 
       );
       return Boolean(linha && campoConfere(valor, linha.valor));
     });
+  }
+  if (verificacao.tipo === "medicamento-presente") {
+    const linha = dados.medicacoes.find(
+      (m) =>
+        m.medicamento.trim().toLowerCase() ===
+        verificacao.medicamento.trim().toLowerCase(),
+    );
+    return Boolean(
+      linha &&
+        camposConferem(
+          verificacao.campos,
+          linha as unknown as Record<string, string>,
+        ),
+    );
   }
   if (verificacao.tipo === "infusao-proxima") {
     const linha = (dados.infusoes ?? []).find((i) => i.medicamento.trim());
@@ -627,7 +655,8 @@ async function criarOperacao(
     | "infusao"
     | "infusao-agenda"
     | "confirmacao-dose"
-    | "configuracoes-notificacao",
+    | "configuracoes-notificacao"
+    | "cadastro-medicamento",
   detalhe: string,
   mensagem: (operacaoId: number) => string,
   extras?: {
@@ -1699,6 +1728,184 @@ export const Actions = {
     },
   }),
 
+  // Cadastro de medicação (1.7.0, só quem cuida, menu Medicações):
+  // nome, dose, cp por dose, intervalo em horas, horário de início,
+  // frequência (diária, ou semanal com o dia), controlado e SUS. Os
+  // Horários são calculados de intervalo + início dentro do dia (a
+  // tela mostra antes de salvar, para conferência) e gravados na
+  // coluna D junto do intervalo (O) e do início (P); Status entra
+  // "ativo", com Consumo cp/dia e Total dia calculados. Nome já
+  // cadastrado avisa e não grava — conferido aqui no retrato e de
+  // novo pelo agente na planilha antes de escrever. Só conclui com a
+  // releitura mostrando a linha nova (verificação
+  // medicamento-presente). Quem toma não vê o formulário e o servidor
+  // recusa.
+  cadastrarMedicamento: defineAction({
+    description:
+      "Cadastra uma medicação nova na aba Medicações da planilha (só quem cuida): nome, dose, cp por dose, intervalo em horas, horário de início, frequência diária ou semanal com o dia, controlado e SUS; calcula os horários de intervalo + início dentro do dia, o consumo cp/dia e o total dia, grava a linha com Status ativo pelo agente e relê a planilha para confirmar. Nome já cadastrado não grava de novo.",
+    request: z.object({
+      nome: z.string().trim().min(1).max(200),
+      dose: z.string().trim().min(1).max(100),
+      cpPorDose: z.number().positive().max(100),
+      intervaloHoras: z.number().min(0.25).max(24).nullable(),
+      horarioInicio: z
+        .string()
+        .trim()
+        .regex(/^\d{1,2}:\d{2}$/, "Horário de início no formato hh:mm"),
+      frequencia: z.enum(["diaria", "semanal"]),
+      diaSemana: z
+        .enum([
+          "segunda",
+          "terça",
+          "quarta",
+          "quinta",
+          "sexta",
+          "sábado",
+          "domingo",
+        ])
+        .nullable(),
+      controlado: z.boolean(),
+      sus: z.boolean(),
+    }),
+    response: z.object({
+      operacaoId: z.number(),
+      horarios: z.string(),
+    }),
+    async handler(ctx, args) {
+      exigirQuemCuida(
+        "Cadastrar medicação",
+        "O cadastro de medicação fica com quem cuida: nesta instalação (quem toma) medicação nova não pode ser cadastrada.",
+      );
+      const [hTexto = "0", mTexto = "00"] = args.horarioInicio.split(":");
+      const inicioMinutos = Number(hTexto) * 60 + Number(mTexto);
+      if (Number(hTexto) > 23 || Number(mTexto) > 59) {
+        throw new Error("Horário de início inválido. Confira e tente de novo.");
+      }
+      const inicio = `${hTexto.padStart(2, "0")}:${mTexto}`;
+      if (args.frequencia === "diaria" && args.intervaloHoras === null) {
+        throw new Error("Informe o intervalo em horas da medicação diária.");
+      }
+      if (args.frequencia === "semanal" && !args.diaSemana) {
+        throw new Error("Informe o dia da semana da medicação semanal.");
+      }
+      // Duplicado pelo nome não grava: confere no retrato atual (o
+      // agente confere de novo na planilha antes de escrever).
+      const atual = await lerSnapshot(ctx);
+      const existente = atual?.dados.medicacoes.find(
+        (m) => slugTexto(m.medicamento) === slugTexto(args.nome),
+      );
+      if (existente) {
+        throw new Error(
+          `Já existe "${existente.medicamento}" no cadastro — nada foi gravado. Se for outra dose do mesmo medicamento, inclua a dose no nome para diferenciar.`,
+        );
+      }
+      // Horários calculados de intervalo + início, dentro do dia:
+      // começa no horário de início e soma o intervalo enquanto couber
+      // no mesmo dia. Semanal é um horário só, no dia escolhido.
+      const formatarHora = (minutos: number) =>
+        `${String(Math.floor(minutos / 60)).padStart(2, "0")}:${String(
+          Math.round(minutos % 60),
+        ).padStart(2, "0")}`;
+      const horariosLista: string[] = [];
+      if (args.frequencia === "semanal") {
+        horariosLista.push(inicio);
+      } else {
+        const passo = (args.intervaloHoras ?? 24) * 60;
+        for (let t = inicioMinutos; t < 24 * 60; t += passo) {
+          horariosLista.push(formatarHora(t));
+        }
+      }
+      const horarios =
+        args.frequencia === "semanal"
+          ? `${args.diaSemana} ${inicio}`
+          : horariosLista.join(", ");
+      const dosesPorPeriodo = horariosLista.length;
+      // Consumo cp/dia: diária é cp por dose × doses do dia; semanal é
+      // a média do dia (cp da semana ÷ 7), para o estoque estimar a
+      // duração. Total dia sai da dose quando ela é numérica (ex.:
+      // "150 mg" × 1 cp × 3 doses = "450 mg/dia"; semanal, "/semana").
+      const consumoCpDia =
+        args.frequencia === "semanal"
+          ? Math.round((args.cpPorDose / 7) * 10000) / 10000
+          : args.cpPorDose * dosesPorPeriodo;
+      const doseNumerica = args.dose.match(/^([\d.,]+)\s*(.*)$/);
+      const doseValor = doseNumerica ? numeroPt(doseNumerica[1] ?? "") : null;
+      const unidade = (doseNumerica?.[2] ?? "").trim() || "mg";
+      const periodo = args.frequencia === "semanal" ? "semana" : "dia";
+      const numeroTexto = (n: number) =>
+        (Math.round(n * 10000) / 10000).toLocaleString("pt-BR", {
+          maximumFractionDigits: 4,
+        });
+      const totalDia =
+        doseValor !== null
+          ? `${numeroTexto(doseValor * args.cpPorDose * dosesPorPeriodo)} ${unidade}/${periodo}`
+          : `${numeroTexto(args.cpPorDose * dosesPorPeriodo)} cp/${periodo}`;
+      // Minúsculas, como já está gravado nas linhas existentes.
+      const frequenciaTexto =
+        args.frequencia === "semanal" ? "semanal" : "diária";
+      const simNao = (valor: boolean) => (valor ? "sim" : "não");
+      const linha: (string | number)[] = [
+        args.nome,
+        args.dose,
+        args.cpPorDose,
+        horarios,
+        frequenciaTexto,
+        simNao(args.controlado),
+        "ativo",
+        consumoCpDia,
+        totalDia,
+        "",
+        simNao(args.sus),
+        "",
+        "",
+        "",
+        args.frequencia === "semanal" ? "" : (args.intervaloHoras ?? ""),
+        inicio,
+      ];
+      const resultado = await criarOperacao(
+        ctx,
+        "cadastro-medicamento",
+        `Cadastro de ${args.nome} (${horarios})`,
+        (operacaoId) =>
+          [
+            `Cadastre uma medicação nova na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            ``,
+            `1. Leia "Medicações!A1:P100". Se já existir uma linha com o medicamento "${args.nome}" na coluna A (comparando sem espaços nas pontas e sem diferenciar maiúsculas), NÃO grave nada: chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro "Já existe ${args.nome} no cadastro; nada foi gravado." e pare.`,
+            `2. Confira o cabeçalho: O1 tem que ser "Intervalo (horas)" e P1 "Horário de início"; se alguma dessas células estiver vazia, escreva o cabeçalho que falta com spreadsheets values update, valueInputOption "RAW" (range "Medicações!O1:P1", values: [["Intervalo (horas)", "Horário de início"]]), sem tocar em nenhum outro cabeçalho.`,
+            `3. Ache a primeira linha totalmente vazia (número N) e escreva nela, com spreadsheets values update, range "Medicações!A{N}:P{N}", valueInputOption "RAW", values: ${JSON.stringify([linha])} (Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em, Intervalo (horas), Horário de início). Os números vão como NÚMERO no JSON (sem aspas), exatamente como estão acima. NUNCA edite nem apague linhas existentes da aba Medicações, e não escreva em nenhuma outra aba.`,
+            `4. Leia a linha de volta para confirmar que gravou. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `5. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na aba Medicações relida a linha de "${args.nome}" com Horários "${horarios}", Status "ativo", Intervalo (horas) "${args.frequencia === "semanal" ? "" : numeroTexto(args.intervaloHoras ?? 0)}" e Horário de início "${inicio}".`,
+            ``,
+            instrucoesLeitura(),
+          ].join("\n"),
+        {
+          medicamento: args.nome,
+          verificacao: {
+            tipo: "medicamento-presente",
+            medicamento: args.nome,
+            campos: {
+              dose: args.dose,
+              cpPorDose: numeroTexto(args.cpPorDose),
+              horarios,
+              frequencia: frequenciaTexto,
+              controlado: simNao(args.controlado),
+              status: "ativo",
+              consumoCpDia: numeroTexto(consumoCpDia),
+              totalDia,
+              sus: simNao(args.sus),
+              intervaloHoras:
+                args.frequencia === "semanal"
+                  ? ""
+                  : numeroTexto(args.intervaloHoras ?? 0),
+              horarioInicio: inicio,
+            },
+          },
+        },
+      );
+      return { ...resultado, horarios };
+    },
+  }),
+
   registrarCompra: defineAction({
     description:
       "Registra uma compra de quem cuida (caixas × comprimidos por caixa) acrescentando uma linha em Movimentos na planilha (append-only) e relê a planilha em seguida.",
@@ -2044,7 +2251,7 @@ export const Actions = {
           );
           if (ehSus) {
             passos.push(
-              `${args.medicamento} é Medicamento SUS, retirar no SUS (processo de ${mesesProcesso} meses): esta receita renova o processo. Leia "Medicações!A1:N100", ache a linha do medicamento e atualize só a célula N dessa linha (Processo SUS vence em) com spreadsheets values update, range "Medicações!N{R}", valueInputOption "RAW", values: [["${processoVenceNovo}"]] (emissão ${args.dataEmissao} + ${mesesProcesso} meses). Não altere nenhuma outra célula da aba Medicações.`,
+              `${args.medicamento} é Medicamento SUS, retirar no SUS (processo de ${mesesProcesso} meses): esta receita renova o processo. Leia "Medicações!A1:P100", ache a linha do medicamento e atualize só a célula N dessa linha (Processo SUS vence em) com spreadsheets values update, range "Medicações!N{R}", valueInputOption "RAW", values: [["${processoVenceNovo}"]] (emissão ${args.dataEmissao} + ${mesesProcesso} meses). Não altere nenhuma outra célula da aba Medicações.`,
             );
           }
           passos.push(
@@ -2108,7 +2315,7 @@ export const Actions = {
           [
             `Atualize o cadastro SUS de ${args.medicamento} na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
-            `1. Leia "Medicações!A1:N100" e ache a linha (número R, contando o cabeçalho) do medicamento "${args.medicamento}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare. Se a célula K1 estiver vazia, escreva os cabeçalhos com spreadsheets values update, range "Medicações!K1:N1", valueInputOption "RAW", values: [["SUS", "Processo SUS (meses)", "Receita SUS", "Processo SUS vence em"]].`,
+            `1. Leia "Medicações!A1:P100" e ache a linha (número R, contando o cabeçalho) do medicamento "${args.medicamento}". Se não achar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare. Se a célula K1 estiver vazia, escreva os cabeçalhos com spreadsheets values update, range "Medicações!K1:N1", valueInputOption "RAW", values: [["SUS", "Processo SUS (meses)", "Receita SUS", "Processo SUS vence em"]].`,
             `2. Escreva só as colunas K-N dessa linha: spreadsheets values update, range "Medicações!K{R}:N{R}", valueInputOption "RAW", values: [${valores}]. Não altere nenhuma outra célula da aba Medicações. Leia a linha de volta para confirmar.`,
             `3. Leia "Movimentos!A1:G1000", ache a primeira linha totalmente vazia (número N) e escreva nela (values update, "Movimentos!A{N}:G{N}", RAW): [["${idMovimento}", "${data} ${hora}", "cadastro sus", "${args.medicamento}", "", "${CONFIG.nomeQuemCuida}", "${detalhe} (cadastro feito por ${CONFIG.nomeQuemCuida} no Space)"]]. NUNCA edite nem apague linhas existentes de Movimentos. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
             `4. Releia a planilha e chame salvarSnapshot incluindo operacaoId: ${operacaoId}.`,
