@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0 — 20/12/2026
+
+- Tela "Separar medicamentos" para quem cuida, toggle "Fica com quem
+  toma" no cadastro, tag Diária/Semanal, ativo como toggle na edição.
+  Código: 64904788.
+
 ## 1.9.0 — 20/12/2026
 
 - ID incremental como chave do cadastro, nunca reutilizado; nome

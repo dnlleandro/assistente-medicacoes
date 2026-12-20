@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.9.0
+# Código-fonte de referência da tela — skill 2.0.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -102,11 +102,30 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     uma nova, com ID novo. Pré-requisito na planilha: coluna Q "ID"
     preenchida nas linhas existentes e a chave do próximo ID na
     Config (migração feita uma vez, com backup, fora da tela).
+  - Separar medicamentos + fica com quem toma (2.0.0, só quem cuida):
+    menu "Separar" ao lado de Medicações e Configurações. Um dia por
+    vez (hoje pré-selecionado, próximos 7 dias); lista por
+    medicamento ordenada por mais horários primeiro e, no empate,
+    pelo horário mais cedo primeiro; diários todo dia, semanais só
+    no dia da semana deles com a tag "Semanal"; checkbox ao lado
+    marca o medicamento como separado naquele dia (riscado, sem
+    sumir da lista, progresso do dia, marcações guardadas por data
+    no aparelho de quem cuida). Cadastro e edição ganham o
+    interruptor "Fica com quem toma", gravando sim/não na coluna R
+    ("Fica com quem toma") da aba Medicações: a tag aparece na
+    listagem só para quem cuida e o medicamento NÃO entra na tela
+    Separar. Tag de frequência com inicial maiúscula ("Diária"/
+    "Semanal"; na planilha continua minúsculo). Desativar vira o
+    interruptor "Medicamento ativo" dentro do Editar (ligado =
+    ativo; desligado e salvar = inativo, gravado junto da edição);
+    reativar e excluir definitivo de inativo continuam na listagem.
+    Pré-requisito na planilha: coluna R "Fica com quem toma" criada
+    (migração feita uma vez, com backup, fora da tela).
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `e6db96ce`
+## Código de conferência do fonte: `64904788`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

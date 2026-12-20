@@ -1,6 +1,6 @@
 {
-  "versao": "1.9.0",
-  "codigoFonte": "e6db96ce",
+  "versao": "2.0.0",
+  "codigoFonte": "64904788",
   "comoCalcular": "SHA-256 (8 primeiros hex) sobre os arquivos de 'arquivosCodigo' em ordem alfabética, cada um precedido do caminho relativo e de um byte zero, seguido do conteúdo e de um byte zero. Arquivos de configuração, README e MANIFESTO ficam fora.",
   "arquivosCodigo": [
     "bunfig.toml",
@@ -32,7 +32,7 @@
     "bunfig.toml": "77c99038fe2cbbdb274e3b324fc20cd0a02a3d3c1db2674d8703e0d2c8b7145e",
     "client/build.mjs": "e828666e5d505cbc481c7ddddd0d16000832fc26faf4177f3e312db2fdf1c4cc",
     "client/index.html": "be20bb0ad81cfe57b58c9de2168268702d05bd91bfdfae724412fb03c502ce58",
-    "client/src/App.tsx": "28a1a36e67131588cb808ce25fc66bca614c57f9372cc86367d0d5ae16d6c2c7",
+    "client/src/App.tsx": "09fa2be75d1dd7312d943361c796a176b9d18a9928ae363e41a3fcdbf2a5b7fc",
     "client/src/api.ts": "b37eff4d0ae161ae983d7fe49eab48f352dd64b832deb93d6298d7e689885f69",
     "client/src/globals.d.ts": "35d26ea66c86da9701e4f4b467913481ffeae910761cea34c775c5dacb7f8eaa",
     "client/src/main.tsx": "300d8cb852036ce595743f0941fe91a34f16714730d40718ff6712e6d9253b2a",
@@ -49,7 +49,7 @@
     "drizzle/0009_executor_atualizacao_progresso_e_tentativas.sql": "1a8dde39fe0ca125c1e249501212bd8f37148361cbb695667654a409f2ec329c",
     "drizzle/0010_compatibilidade_atualizacao_esquema_e_resultado.sql": "eb87b70a9895b9ac021d5dc925fa2c0765d4bfa065ae2f485400d6b4bb8460c9",
     "drizzle/0011_renomeia_administracao_para_configuracoes.sql": "19d613d9f4620853c5283c60eef1e9fd7f9d57836aba63e42e9ef543618dde74",
-    "server/src/actions.ts": "f8e6a33f4a7cfc55376d6d0c400e3f6063d8deaa5dded108f7ea3d4f0898550a",
+    "server/src/actions.ts": "f88c78303605b9ea6e23e9c2058b17685949295370da47a03d598bea1c6c29e5",
     "server/src/schema.ts": "76bb476f5bb2e8f143b752cad2bc51c2704aa919a3e44a43471997b60897a24d",
     "server/tsconfig.json": "5698f6c130a85287640ab69e8ea859d49aba21266333a68494afc52e92c335a5",
     "tsconfig.base.json": "1000b5fb48cee172a53a1ad37c821330b3f48b227f4fc580070b393e1d80ba1f"

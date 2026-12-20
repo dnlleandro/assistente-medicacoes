@@ -21,7 +21,8 @@ type Aba =
   | "exames"
   | "lista"
   | "configuracoes"
-  | "medicamentos";
+  | "medicamentos"
+  | "separar";
 
 // Papel, versão, código de conferência do fonte, título e nomes vêm da
 // configuração da instalação (server/src/config-publica.ts) — este é o
@@ -209,6 +210,24 @@ function SeloTipoReceita({ receita }: { receita: Receita }) {
 // mês) ou semestral (uma receita vale o processo inteiro; o aviso de
 // renovação aparece no mês em que o processo vence, para levar a nova
 // receita no mês seguinte).
+// Fica com quem toma (2.0.0, coluna R da aba Medicações): medicamento
+// que fica com quem toma, fora da separação nas caixinhas — não entra
+// na tela Separar medicamentos, e a tag só aparece para quem cuida
+// (listagem do menu Medicações).
+function ficaComQuemToma(med: Medicacao | undefined): boolean {
+  return med?.ficaComQuemToma.trim().toLowerCase() === "sim";
+}
+
+// Tag de frequência com inicial maiúscula: "Diária"/"Semanal" (na
+// planilha fica minúsculo, como nas linhas existentes).
+function rotuloFrequencia(med: Medicacao): string {
+  const f = med.frequencia.trim().toLowerCase();
+  if (f.startsWith("sem")) return "Semanal";
+  if (f.startsWith("di")) return "Diária";
+  const texto = med.frequencia.trim();
+  return texto ? texto[0]?.toUpperCase() + texto.slice(1) : "";
+}
+
 function ehSus(med: Medicacao | undefined): boolean {
   return med?.sus.trim().toLowerCase() === "sim";
 }
@@ -413,6 +432,7 @@ function abaGuardada(): { aba: Aba; scrollY: number; restaurada: boolean } {
             "lista",
             "configuracoes",
             "medicamentos",
+            "separar",
           ]
         : ["hoje", "estoque", "receitas", "exames", "lista"];
       if (
@@ -736,13 +756,25 @@ export function App() {
           ))}
         </nav>
 
-        {/* Medicações e Configurações: menus só de quem cuida, lado a
+        {/* Separar, Medicações e Configurações: menus só de quem cuida, lado a
             lado, fora da barra de abas para o menu ficar igual nos
             dois lados; quem toma nem vê os botões. A listagem de
             medicamentos é menu próprio (Medicações), não fica dentro
             das Configurações. */}
         {QUEM_CUIDA && (
           <div className="mb-3 flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              aria-pressed={aba === "separar"}
+              onClick={() => setAba("separar")}
+              className={`rounded-full px-4 py-1.5 text-sm font-bold ${
+                aba === "separar"
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "bg-white text-[var(--dim)]"
+              }`}
+            >
+              🧺 Separar
+            </button>
             <button
               type="button"
               aria-pressed={aba === "medicamentos"}
@@ -915,6 +947,9 @@ export function App() {
             operacoes={operacoes}
             acompanharOperacao={acompanharOperacao}
           />
+        )}
+        {dados && QUEM_CUIDA && aba === "separar" && (
+          <SepararMedicamentos dados={dados} />
         )}
         {dados && QUEM_CUIDA && aba === "medicamentos" && (
           <MedicamentosCadastrados
@@ -2358,6 +2393,8 @@ function valoresIniciaisMedicacao(med: Medicacao) {
     diaSemana,
     controlado: med.controlado.trim().toLowerCase() === "sim",
     sus: ehSus(med),
+    ficaComQuemToma: ficaComQuemToma(med),
+    ativo: med.status.trim().toLowerCase() === "ativo",
     horariosAtuais: med.horarios.trim(),
     intervaloIrregular: !semanal && intervalo === "",
   };
@@ -2398,6 +2435,12 @@ function FormularioMedicacao({
     iniciais ? iniciais.controlado : null,
   );
   const [sus, setSus] = useState<boolean | null>(iniciais ? iniciais.sus : null);
+  // Fica com quem toma (2.0.0): interruptor igual ao das
+  // Configurações, desligado por padrão no cadastro.
+  const [fica, setFica] = useState(iniciais?.ficaComQuemToma ?? false);
+  // Desativar é interruptor dentro do Editar (2.0.0): ligado = ativo,
+  // desligado = inativo ao salvar. Só aparece na edição.
+  const [ativo, setAtivo] = useState(iniciais?.ativo ?? true);
   const [erro, setErro] = useState("");
   const [sucesso, setSucesso] = useState("");
   const [operacaoId, setOperacaoId] = useState<number | null>(null);
@@ -2439,6 +2482,7 @@ function FormularioMedicacao({
     setDiaSemana("");
     setControlado(null);
     setSus(null);
+    setFica(false);
   };
 
   // Cadastro/edição só viram sucesso quando a operação conclui — o
@@ -2450,8 +2494,15 @@ function FormularioMedicacao({
     if (op.status === "concluida") {
       setErro("");
       if (medExistente) {
+        const mudouStatus = iniciais && ativo !== iniciais.ativo;
         aoConcluir?.(
-          `✅ Alterações de ${nome.trim() || medExistente.medicamento} salvas na mesma linha e conferidas na releitura da planilha.`,
+          `✅ Alterações de ${nome.trim() || medExistente.medicamento} salvas na mesma linha e conferidas na releitura da planilha.${
+            mudouStatus
+              ? ativo
+                ? " Medicamento reativado: voltou para a Hoje, os lembretes e os avisos."
+                : " Medicamento desativado: saiu da Hoje, dos lembretes e dos avisos; histórico e estoque ficam."
+              : ""
+          }`,
         );
       } else {
         setSucesso(
@@ -2492,11 +2543,13 @@ function FormularioMedicacao({
         | null;
       controlado: boolean;
       sus: boolean;
+      ficaComQuemToma: boolean;
     }) =>
       medExistente
         ? await api.editarMedicamento({
             ...args,
             id: numeroPt(medExistente.id) ?? 0,
+            ativo,
           })
         : await api.cadastrarMedicamento({
             ...args,
@@ -2589,6 +2642,7 @@ function FormularioMedicacao({
           : null,
       controlado,
       sus,
+      ficaComQuemToma: fica,
     });
   }
 
@@ -2874,8 +2928,8 @@ function FormularioMedicacao({
             <div className="space-y-1.5 text-sm" aria-live="polite">
               <p className="text-[var(--dim)]">
                 Horários atuais: {iniciais.horariosAtuais || "—"}. Salvar
-                grava na mesma linha, sem tocar Status, observação nem
-                processo SUS.
+                grava na mesma linha, sem tocar observação nem processo
+                SUS.
               </p>
               {iniciais.intervaloIrregular && (
                 <p className="font-medium text-[#a33b3b]" role="alert">
@@ -2896,6 +2950,42 @@ function FormularioMedicacao({
             {escolhaSimNao("Controlado?", controlado, setControlado)}
             {escolhaSimNao("Medicamento do SUS?", sus, setSus)}
           </div>
+          <div className="flex items-start justify-between gap-4 rounded-xl bg-[var(--bg)] px-3 py-3">
+            <div>
+              <p className="text-sm font-semibold">Fica com quem toma</p>
+              <p className="mt-0.5 text-sm text-[var(--dim)]">
+                {fica
+                  ? `Ligado: fica com ${CONFIG_PUBLICA.nomeQuemToma} e não entra na tela Separar medicamentos.`
+                  : "Desligado: entra na separação das caixinhas, na tela Separar medicamentos."}
+              </p>
+            </div>
+            <Interruptor
+              ligado={fica}
+              rotulo="Fica com quem toma"
+              disabled={ocupado}
+              onClick={() => setFica((v) => !v)}
+            />
+          </div>
+          {medExistente && (
+            <div className="flex items-start justify-between gap-4 rounded-xl bg-[var(--bg)] px-3 py-3">
+              <div>
+                <p className="text-sm font-semibold">
+                  Medicamento ativo
+                </p>
+                <p className="mt-0.5 text-sm text-[var(--dim)]">
+                  {ativo
+                    ? "Ligado: ativo, entra na Hoje, nos lembretes e nos avisos. Desligar desativa ao salvar."
+                    : "Desligado: ao salvar fica inativo — sai da Hoje, dos lembretes e dos avisos; histórico e estoque ficam, e dá para reativar depois."}
+                </p>
+              </div>
+              <Interruptor
+                ligado={ativo}
+                rotulo={`Medicamento ativo: ${medExistente.medicamento}`}
+                disabled={ocupado}
+                onClick={() => setAtivo((v) => !v)}
+              />
+            </div>
+          )}
           {erro && (
             <p className="text-sm font-medium text-[#a33b3b]" role="alert">
               {erro}
@@ -2923,12 +3013,13 @@ function FormularioMedicacao({
   );
 }
 
-// Um medicamento da listagem, com Editar e Desativar (ativo) ou
-// Reativar e Excluir definitivo (inativo). Desativar e excluir pedem
-// confirmação inline mostrando o nome; excluir definitivo só aparece
-// em inativo e apaga a linha do cadastro. Só conta como feito com a
-// operação concluída — o servidor só conclui com a releitura
-// confirmando (Status novo, ou a linha fora do cadastro).
+// Um medicamento da listagem, com Editar (ativo e inativo) e, no
+// inativo, Reativar e Excluir definitivo. Desativar é o interruptor
+// "Medicamento ativo" dentro do Editar (2.0.0, ligado = ativo) — não
+// há botão Desativar fora da edição. Excluir pede confirmação inline
+// mostrando o nome, só aparece em inativo e apaga a linha do
+// cadastro. Só conta como feito com a operação concluída — o
+// servidor só conclui com a releitura confirmando.
 function MedicamentoItem({
   med,
   dados,
@@ -2944,14 +3035,10 @@ function MedicamentoItem({
 }) {
   const queryClient = useQueryClient();
   const [editando, setEditando] = useState(false);
-  const [confirmacao, setConfirmacao] = useState<
-    "desativar" | "excluir" | null
-  >(null);
+  const [confirmacao, setConfirmacao] = useState<"excluir" | null>(null);
   const [erro, setErro] = useState("");
   const [operacaoId, setOperacaoId] = useState<number | null>(null);
-  const [acao, setAcao] = useState<"desativar" | "reativar" | "excluir" | null>(
-    null,
-  );
+  const [acao, setAcao] = useState<"reativar" | "excluir" | null>(null);
 
   const derivado = derivarHorarios(med);
   const ativo = med.status.trim().toLowerCase() === "ativo";
@@ -2967,9 +3054,7 @@ function MedicamentoItem({
     if (op.status === "concluida") {
       setErro("");
       onMensagem(
-        acao === "desativar"
-          ? `✅ ${med.medicamento} desativado e conferido na releitura da planilha. Saiu da Hoje, dos lembretes e dos avisos; histórico e estoque ficam.`
-          : acao === "reativar"
+        acao === "reativar"
             ? `✅ ${med.medicamento} reativado e conferido na releitura da planilha.`
             : `✅ ${med.medicamento} excluído definitivamente e conferido na releitura da planilha.`,
       );
@@ -2988,7 +3073,7 @@ function MedicamentoItem({
     // Sem invalidação automática do SDK: sucesso de mutação não pode
     // marcar as consultas como velhas nem fazer a tela buscar sozinha.
     meta: { skipAutoInvalidate: true },
-    mutationFn: async (tipo: "desativar" | "reativar" | "excluir") => {
+    mutationFn: async (tipo: "reativar" | "excluir") => {
       const id = numeroPt(med.id);
       if (id === null) {
         throw new Error(
@@ -2997,19 +3082,14 @@ function MedicamentoItem({
       }
       return tipo === "excluir"
         ? await api.excluirMedicamento({ id })
-        : await api.definirStatusMedicamento({
-            id,
-            status: tipo === "desativar" ? "inativo" : "ativo",
-          });
+        : await api.definirStatusMedicamento({ id, status: "ativo" });
     },
     onSuccess: (r, tipo) => {
       setOperacaoId(r.operacaoId);
       setAcao(tipo);
       setErro("");
       onMensagem(
-        tipo === "desativar"
-          ? `Desativando ${med.medicamento} na planilha e relendo para confirmar… pode levar um minuto.`
-          : tipo === "reativar"
+        tipo === "reativar"
             ? `Reativando ${med.medicamento} na planilha e relendo para confirmar… pode levar um minuto.`
             : `Excluindo ${med.medicamento} do cadastro na planilha e relendo para confirmar… pode levar um minuto.`,
       );
@@ -3072,7 +3152,12 @@ function MedicamentoItem({
         )}
         {med.frequencia.trim() && (
           <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
-            {med.frequencia.trim()}
+            {rotuloFrequencia(med)}
+          </span>
+        )}
+        {ficaComQuemToma(med) && (
+          <span className="rounded-full bg-[#ede9fe] px-2 py-0.5 text-xs font-bold text-[#5b21b6]">
+            Fica com quem toma
           </span>
         )}
       </div>
@@ -3106,21 +3191,7 @@ function MedicamentoItem({
         >
           ✏️ Editar
         </button>
-        {ativo ? (
-          <button
-            type="button"
-            aria-label={`Desativar ${med.medicamento}`}
-            disabled={ocupado}
-            onClick={() => {
-              setConfirmacao("desativar");
-              setEditando(false);
-              setErro("");
-            }}
-            className={classeBotao}
-          >
-            Desativar
-          </button>
-        ) : (
+        {!ativo && (
           <>
             <button
               type="button"
@@ -3148,35 +3219,6 @@ function MedicamentoItem({
         )}
       </div>
 
-      {confirmacao === "desativar" && (
-        <div className="mt-3 rounded-xl bg-[var(--bg)] p-4" role="alert">
-          <p className="text-sm">
-            Desativar <strong>{med.medicamento}</strong>
-            {med.id.trim() ? ` (ID ${med.id.trim()})` : ""}? Sai da Hoje, dos
-            lembretes e dos avisos. Histórico e estoque ficam, e dá para
-            reativar depois.
-          </p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              type="button"
-              aria-label={`Confirmar desativar ${med.medicamento}`}
-              disabled={ocupado}
-              onClick={() => executar.mutate("desativar")}
-              className="rounded-full bg-[var(--accent)] px-4 py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50"
-            >
-              {ocupado ? "Desativando…" : `Desativar ${med.medicamento}`}
-            </button>
-            <button
-              type="button"
-              disabled={ocupado}
-              onClick={() => setConfirmacao(null)}
-              className="rounded-full bg-white px-4 py-2.5 font-bold text-[var(--dim)] disabled:opacity-50"
-            >
-              Cancelar
-            </button>
-          </div>
-        </div>
-      )}
       {confirmacao === "excluir" && (
         <div className="mt-3 rounded-xl bg-[#fde8e8] p-4" role="alert">
           <p className="text-sm">
@@ -3283,13 +3325,22 @@ function MedicamentosCadastrados({
               histórico referenciam a medicação pelo nome.
             </p>
             <p>
-              <strong>Desativar</strong> marca o medicamento como inativo:
-              sai da Hoje, dos lembretes e dos avisos, com histórico e
-              estoque preservados. Inativos ficam recolhidos no fim da
-              listagem, com <strong>Reativar</strong> e{" "}
-              <strong>Excluir</strong> definitivo — excluir só aparece em
-              medicamento já inativo, pede confirmação mostrando o nome e
-              apaga a linha do cadastro.
+              <strong>Desativar</strong> é o interruptor “Medicamento
+              ativo” dentro do <strong>Editar</strong> (ligado = ativo):
+              desligar e salvar marca o medicamento como inativo — sai da
+              Hoje, dos lembretes e dos avisos, com histórico e estoque
+              preservados. Inativos ficam recolhidos no fim da listagem,
+              com <strong>Reativar</strong> e <strong>Excluir</strong>{" "}
+              definitivo — excluir só aparece em medicamento já inativo,
+              pede confirmação mostrando o nome e apaga a linha do
+              cadastro.
+            </p>
+            <p>
+              O interruptor <strong>Fica com quem toma</strong> (no
+              cadastro e na edição) marca o medicamento que fica com{" "}
+              {CONFIG_PUBLICA.nomeQuemToma}: ele ganha a tag na listagem
+              — que só você vê — e não entra na tela{" "}
+              <strong>Separar medicamentos</strong>.
             </p>
           </BotaoInfo>
         </div>
@@ -3365,6 +3416,305 @@ function MedicamentosCadastrados({
             ))}
         </section>
       )}
+    </div>
+  );
+}
+
+// ---- Separar medicamentos (2.0.0, só quem cuida) ----
+// Quem cuida separa os medicamentos nas caixinhas de cada horário,
+// pegando um medicamento por vez e distribuindo nos horários dele —
+// por isso a lista é por medicamento, ordenada por mais horários
+// primeiro e, no empate, pelo horário mais cedo primeiro. Um dia por
+// vez (hoje pré-selecionado, próximos 7 dias para separar adiantado):
+// diários entram todo dia; semanais só aparecem no dia da semana
+// deles, com a tag "Semanal". Medicamento que fica com quem toma
+// (interruptor no cadastro, coluna R) NÃO entra nesta tela. O
+// checkbox ao lado marca o medicamento como separado naquele dia —
+// ele não some da lista, fica riscado — e as marcações ficam
+// guardadas por data neste aparelho.
+const SEPARADOS_PREFIXO = "medicacoes-separados-";
+
+function lerSeparados(dataISO: string): string[] {
+  try {
+    const bruto = window.localStorage.getItem(SEPARADOS_PREFIXO + dataISO);
+    const lista = bruto ? (JSON.parse(bruto) as unknown) : [];
+    return Array.isArray(lista)
+      ? lista.filter((x): x is string => typeof x === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function guardarSeparados(dataISO: string, chaves: string[]) {
+  try {
+    window.localStorage.setItem(
+      SEPARADOS_PREFIXO + dataISO,
+      JSON.stringify(chaves),
+    );
+    // Limpeza leve: marcação de mais de 14 dias atrás não serve mais.
+    const limite = new Date();
+    limite.setDate(limite.getDate() - 14);
+    for (let i = window.localStorage.length - 1; i >= 0; i--) {
+      const chave = window.localStorage.key(i);
+      if (!chave?.startsWith(SEPARADOS_PREFIXO)) continue;
+      const data = parseDataISO(chave.slice(SEPARADOS_PREFIXO.length));
+      if (data && data < limite) window.localStorage.removeItem(chave);
+    }
+  } catch {
+    // sem armazenamento, a marcação vale só enquanto a tela está aberta
+  }
+}
+
+interface ItemSeparar {
+  med: Medicacao;
+  chave: string;
+  horarios: string[];
+  primeiroMinutos: number;
+  semanal: boolean;
+}
+
+function SepararMedicamentos({ dados }: { dados: Snapshot }) {
+  const agora = agoraSP();
+  const [deslocamento, setDeslocamento] = useState(0);
+  const dias = useMemo(
+    () =>
+      Array.from({ length: 7 }, (_, i) => {
+        const data = somarDias(agora.data, i);
+        return { deslocamento: i, data, iso: paraISO(data) };
+      }),
+    // A base é o dia de hoje na abertura da tela.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const diaSelecionado = dias[deslocamento] ?? dias[0];
+  const dataISO = diaSelecionado?.iso ?? paraISO(agora.data);
+  const diaSemanaSelecionado = diaSelecionado?.data.getDay() ?? agora.diaSemana;
+
+  const itens = useMemo<ItemSeparar[]>(() => {
+    const lista: ItemSeparar[] = [];
+    for (const med of dados.medicacoes) {
+      if (med.status.trim().toLowerCase() !== "ativo") continue;
+      // Fica com quem toma: fora da separação das caixinhas.
+      if (ficaComQuemToma(med)) continue;
+      const semanal = med.frequencia.trim().toLowerCase().startsWith("sem");
+      if (semanal) {
+        const texto = med.horarios.toLowerCase();
+        const dia = DIAS_SEMANA.findIndex(
+          (d) => texto.includes(d) || texto.includes(d.replace("ç", "c")),
+        );
+        // Semanal só aparece no dia da semana dele.
+        if (dia !== diaSemanaSelecionado) continue;
+      } else if (!med.frequencia.trim().toLowerCase().startsWith("di")) {
+        continue;
+      }
+      const encontrados = [...med.horarios.matchAll(/(\d{1,2}):(\d{2})/g)].map(
+        (m) => ({
+          rotulo: `${(m[1] ?? "0").padStart(2, "0")}:${m[2] ?? "00"}`,
+          minutos: Number(m[1]) * 60 + Number(m[2]),
+        }),
+      );
+      const unicos = [
+        ...new Map(encontrados.map((h) => [h.minutos, h])).values(),
+      ].sort((a, b) => a.minutos - b.minutos);
+      if (unicos.length === 0) continue;
+      lista.push({
+        med,
+        chave: med.id.trim() ? `id-${med.id.trim()}` : med.medicamento,
+        horarios: unicos.map((h) => h.rotulo),
+        primeiroMinutos: unicos[0]?.minutos ?? 0,
+        semanal,
+      });
+    }
+    // Mais horários primeiro; no empate, horário mais cedo primeiro
+    // (e, persistindo o empate, nome).
+    return lista.sort(
+      (a, b) =>
+        b.horarios.length - a.horarios.length ||
+        a.primeiroMinutos - b.primeiroMinutos ||
+        a.med.medicamento.localeCompare(b.med.medicamento, "pt-BR"),
+    );
+  }, [dados, diaSemanaSelecionado]);
+
+  const [separadosPorData, setSeparadosPorData] = useState<
+    Record<string, string[]>
+  >({});
+  const separados = separadosPorData[dataISO] ?? lerSeparados(dataISO);
+  const alternarSeparado = (chave: string) => {
+    const novos = separados.includes(chave)
+      ? separados.filter((c) => c !== chave)
+      : [...separados, chave];
+    guardarSeparados(dataISO, novos);
+    setSeparadosPorData((atual) => ({ ...atual, [dataISO]: novos }));
+  };
+  const totalSeparados = itens.filter((i) =>
+    separados.includes(i.chave),
+  ).length;
+
+  const rotuloDia = (desloc: number, data: Date) => {
+    const semana = new Intl.DateTimeFormat("pt-BR", { weekday: "short" })
+      .format(data)
+      .replace(".", "");
+    const diaMes = new Intl.DateTimeFormat("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+    }).format(data);
+    if (desloc === 0) return { cima: "Hoje", baixo: `${semana} ${diaMes}` };
+    if (desloc === 1) return { cima: "Amanhã", baixo: `${semana} ${diaMes}` };
+    return { cima: semana, baixo: diaMes };
+  };
+
+  return (
+    <div className="space-y-4">
+      <section
+        aria-label="Separar medicamentos"
+        className="rounded-[var(--radius)] bg-white p-5"
+      >
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-bold">🧺 Separar medicamentos</h2>
+          <BotaoInfo titulo="Separar medicamentos">
+            <p>
+              Um dia por vez: toque no dia que você vai separar (hoje já
+              vem selecionado; dá para separar até 7 dias adiantado). A
+              lista é por medicamento — <strong>mais horários primeiro</strong>,
+              e no empate o horário mais cedo primeiro — para pegar um
+              medicamento e já distribuir nas caixinhas de cada horário.
+            </p>
+            <p>
+              Medicamento <strong>semanal</strong> só aparece no dia da
+              semana dele, com a tag Semanal. Medicamento marcado como{" "}
+              <strong>“Fica com quem toma”</strong> no cadastro não entra
+              nesta tela.
+            </p>
+            <p>
+              O checkbox ao lado marca o medicamento como separado
+              naquele dia: ele fica riscado, sem sumir da lista, e a
+              marcação fica guardada por data neste aparelho.
+            </p>
+          </BotaoInfo>
+        </div>
+
+        <div
+          className="mt-4 grid grid-cols-7 gap-1.5"
+          role="group"
+          aria-label="Dia para separar"
+        >
+          {dias.map(({ deslocamento: desloc, data, iso }) => {
+            const rotulo = rotuloDia(desloc, data);
+            const selecionado = desloc === deslocamento;
+            return (
+              <button
+                key={iso}
+                type="button"
+                aria-pressed={selecionado}
+                aria-label={`Separar ${desloc === 0 ? "hoje" : desloc === 1 ? "amanhã" : DIAS_SEMANA[data.getDay()]}, ${new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "long" }).format(data)}`}
+                onClick={() => setDeslocamento(desloc)}
+                className={`flex min-h-14 flex-col items-center justify-center rounded-xl px-1 py-2 leading-tight ${
+                  selecionado
+                    ? "bg-[var(--accent)] text-[var(--on-accent)] ring-2 ring-[var(--accent-strong)]"
+                    : "bg-[var(--bg)] text-[var(--dim)]"
+                }`}
+              >
+                <span
+                  className={`font-extrabold capitalize ${
+                    rotulo.cima.length > 4 ? "text-[10px]" : "text-[13px]"
+                  }`}
+                >
+                  {rotulo.cima}
+                </span>
+                <span className="text-[11px] font-semibold capitalize">
+                  {rotulo.baixo}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="mt-3 text-sm font-semibold" aria-live="polite">
+          {itens.length === 0
+            ? "Nenhum medicamento para separar neste dia."
+            : `${totalSeparados} de ${itens.length} separados${
+                totalSeparados === itens.length ? " — dia completo ✅" : ""
+              }`}
+        </p>
+        {itens.length > 0 && (
+          <div
+            className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--bg)]"
+            role="progressbar"
+            aria-label="Progresso da separação do dia"
+            aria-valuemin={0}
+            aria-valuemax={itens.length}
+            aria-valuenow={totalSeparados}
+          >
+            <div
+              className="h-full rounded-full bg-[var(--accent-strong)] transition-all"
+              style={{
+                width: `${Math.round((totalSeparados / itens.length) * 100)}%`,
+              }}
+            />
+          </div>
+        )}
+      </section>
+
+      {itens.map((item) => {
+        const separado = separados.includes(item.chave);
+        const cp = numeroPt(item.med.cpPorDose);
+        const totalCp = cp !== null ? cp * item.horarios.length : null;
+        return (
+          <article
+            key={item.chave}
+            aria-label={item.med.medicamento}
+            className="rounded-[var(--radius)] bg-white p-5"
+          >
+            <div className="flex items-start gap-3">
+              <input
+                type="checkbox"
+                checked={separado}
+                onChange={() => alternarSeparado(item.chave)}
+                aria-label={`Marcar ${item.med.medicamento} como separado`}
+                className="mt-1 h-7 w-7 shrink-0 accent-[var(--accent-strong)]"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3
+                    className={`text-base font-extrabold ${
+                      separado
+                        ? "text-[var(--dim)] line-through"
+                        : ""
+                    }`}
+                  >
+                    {nomeComDose(item.med.medicamento, item.med.dose)}
+                  </h3>
+                  {item.semanal && (
+                    <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
+                      Semanal
+                    </span>
+                  )}
+                </div>
+                <p
+                  className={`mt-1 text-lg font-extrabold tracking-wide ${
+                    separado
+                      ? "text-[var(--dim)] line-through"
+                      : "text-[var(--accent-strong)]"
+                  }`}
+                >
+                  {item.horarios.join(" · ")}
+                </p>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {cp !== null
+                    ? `${formatarNumero(cp)} cp por horário${
+                        totalCp !== null
+                          ? ` · ${formatarNumero(totalCp)} cp no dia`
+                          : ""
+                      }`
+                    : descricaoDose(item.med) || "sem cp por dose no cadastro"}
+                  {separado ? " · separado ✅" : ""}
+                </p>
+              </div>
+            </div>
+          </article>
+        );
+      })}
     </div>
   );
 }
@@ -7409,12 +7759,21 @@ function Sobre({
             de início e horários —, o cadastro de medicação nova e a edição
             de cada cadastro, com os horários calculados do intervalo +
             horário de início e mostrados para conferência antes de salvar;
-            nome já cadastrado não grava de novo. Desativar marca o
-            medicamento inativo (sai da Hoje, dos lembretes e dos avisos,
-            histórico e estoque preservados); inativos ficam recolhidos na
-            listagem, com reativar e excluir definitivo — excluir só em
-            inativo, com confirmação mostrando o nome, apaga a linha do
-            cadastro.
+            nome já cadastrado não grava de novo. Desativar é o
+            interruptor “Medicamento ativo” dentro do Editar (ligado =
+            ativo): desligar e salvar marca o medicamento inativo (sai da
+            Hoje, dos lembretes e dos avisos, histórico e estoque
+            preservados); inativos ficam recolhidos na listagem, com
+            reativar e excluir definitivo — excluir só em inativo, com
+            confirmação mostrando o nome, apaga a linha do cadastro. O
+            interruptor “Fica com quem toma”, no cadastro e na edição,
+            marca o medicamento que fica com quem toma: a tag aparece só
+            para quem cuida, na listagem, e ele não entra na tela Separar
+            medicamentos (menu ao lado de Medicações e Configurações, só
+            de quem cuida), onde quem cuida separa as caixinhas de um dia
+            por vez — hoje pré-selecionado, próximos 7 dias — com a lista
+            por medicamento, mais horários primeiro, semanais só no dia
+            deles e checkbox de separado guardado por data.
           </p>
           <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e
