@@ -1631,8 +1631,9 @@ function ConfirmarBloco({
 // blocos; confirmação ligada, menos no bloco das 07:00; avisar quem
 // cuida só nos blocos das 08:00 e das 14:00; aviso após 90 minutos sem
 // confirmação, retorno do "ainda não" em 10 minutos, no máximo 3
-// retornos por bloco. Salvar na Administração grava todas as chaves de
-// uma vez. A pausa de quem toma ("lembretes pausados por quem toma")
+// retornos por bloco. Na Administração, mexer é edição local e o
+// botão "Salvar e aplicar" grava todas as chaves de uma vez (1.5.1).
+// A pausa de quem toma ("lembretes pausados por quem toma")
 // vence qualquer configuração e só é mostrada aqui, nunca mudada.
 const CHAVE_AVISO_SEM_CONFIRMACAO = "aviso sem confirmação após (minutos)";
 const CHAVE_RETORNO_AINDA_NAO = "retorno do ainda não (minutos)";
@@ -1738,12 +1739,28 @@ function Interruptor({
 }
 
 // ---- Administração (1.4.0 + lembretes configuráveis 1.5.0, só quem
-// cuida) ----
+// cuida; edição local + salvar de uma vez na 1.5.1) ----
 // Liga/desliga o serviço de notificação de confirmação e configura,
 // por bloco, lembrete, confirmação e aviso a quem cuida, gravando na
 // Config da planilha. Quem toma não vê esta área (nem o botão), e o
 // servidor recusa a mudança fora do papel quem-cuida. A pausa de quem
 // toma aparece aqui e vence a configuração.
+//
+// Mexer nos interruptores e nos tempos é edição local: nada grava na
+// hora. Antes (1.5.0) cada toque disparava a gravação inteira e o
+// interruptor só se mexia quando o agente terminava de gravar e reler
+// a planilha (~1 minuto, tudo desabilitado no caminho) — parecia que
+// ligar não funcionava. Agora o interruptor responde na hora, e o
+// botão "Salvar e aplicar" grava todas as alterações de uma vez; só
+// conta como salvo com a releitura confirmando cada chave.
+interface EdicaoAdministracao {
+  notificacaoAtiva: boolean;
+  blocos: ConfigBloco[];
+  avisoAposMinutos: number;
+  retornoAindaNaoMinutos: number;
+  retornosMaximos: number;
+}
+
 function Administracao({
   dados,
   operacoes,
@@ -1755,118 +1772,114 @@ function Administracao({
 }) {
   const agora = agoraSP();
   const [erro, setErro] = useState("");
-  const [aviso, setAviso] = useState("");
+  // Resultado do último salvar pedido nesta tela: "salvando" até a
+  // operação concluir com a releitura confirmando; aí "salvo".
+  const [resultado, setResultado] = useState<"" | "salvando" | "salvo">("");
   const linha = dados.config.find(
     (c) =>
       c.chave.trim().toLowerCase() === "notificação de confirmação ativa",
   );
-  const ativa = linha
+  const ativaPlanilha = linha
     ? ["sim", "true", "ativo", "ligado"].includes(
         linha.valor.trim().toLowerCase(),
       )
     : false;
-  const salvando = operacoes.some(
-    (op) => op.tipo === "administracao-notificacao" && op.status === "pendente",
-  );
-
-  const alternar = useMutation({
-    meta: { skipAutoInvalidate: true },
-    mutationFn: (novaAtiva: boolean) =>
-      api.definirNotificacaoConfirmacao({ ativa: novaAtiva }),
-    onSuccess: (_r, novaAtiva) => {
-      setErro("");
-      setAviso(
-        novaAtiva
-          ? "Ligando a notificação na planilha…"
-          : "Desligando a notificação na planilha…",
-      );
-      acompanharOperacao();
-    },
-    onError: (e) =>
-      setErro(
-        e instanceof Error
-          ? e.message
-          : "Não consegui mudar a notificação. Tente de novo.",
-      ),
-  });
 
   // Blocos do cadastro (diários), na ordem do dia; sem cadastro lido,
   // os blocos padrão combinados.
   const horariosCadastro = montarBlocos(dados.medicacoes).map((b) =>
     normalizarHorario(b.horario),
   );
-  const blocos = (
-    horariosCadastro.length > 0 ? horariosCadastro : BLOCOS_PADRAO
-  ).map((horario) => configDoBloco(dados, horario));
-  const tempos = {
+  const daPlanilha: EdicaoAdministracao = {
+    notificacaoAtiva: ativaPlanilha,
+    blocos: (
+      horariosCadastro.length > 0 ? horariosCadastro : BLOCOS_PADRAO
+    ).map((horario) => configDoBloco(dados, horario)),
     avisoAposMinutos: configNumero(dados, CHAVE_AVISO_SEM_CONFIRMACAO, 90),
     retornoAindaNaoMinutos: configNumero(dados, CHAVE_RETORNO_AINDA_NAO, 10),
     retornosMaximos: configNumero(dados, CHAVE_RETORNOS_MAXIMOS, 3),
   };
 
-  // Tempos editáveis: o campo acompanha a planilha quando não há
-  // edição em curso; edição em curso nunca é apagada por dado novo.
-  const [temposEditados, setTemposEditados] = useState(tempos);
-  const temposDaPlanilha = useRef(tempos);
+  // Edição local: começa igual à planilha e acompanha dado novo só
+  // quando não há alteração pendente — edição em curso nunca é
+  // apagada por uma releitura.
+  const [edicao, setEdicao] = useState<EdicaoAdministracao>(daPlanilha);
+  const planilhaAnterior = useRef(daPlanilha);
+  const assinaturaPlanilha = JSON.stringify(daPlanilha);
   useEffect(() => {
-    const anterior = temposDaPlanilha.current;
-    temposDaPlanilha.current = tempos;
-    setTemposEditados((atual) =>
-      atual.avisoAposMinutos === anterior.avisoAposMinutos &&
-      atual.retornoAindaNaoMinutos === anterior.retornoAindaNaoMinutos &&
-      atual.retornosMaximos === anterior.retornosMaximos
-        ? tempos
-        : atual,
+    const anterior = planilhaAnterior.current;
+    planilhaAnterior.current = daPlanilha;
+    setEdicao((atual) =>
+      JSON.stringify(atual) === JSON.stringify(anterior) ? daPlanilha : atual,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tempos.avisoAposMinutos, tempos.retornoAindaNaoMinutos, tempos.retornosMaximos]);
-  const temposAlterados =
-    temposEditados.avisoAposMinutos !== tempos.avisoAposMinutos ||
-    temposEditados.retornoAindaNaoMinutos !== tempos.retornoAindaNaoMinutos ||
-    temposEditados.retornosMaximos !== tempos.retornosMaximos;
+  }, [assinaturaPlanilha]);
+  const alterado = JSON.stringify(edicao) !== assinaturaPlanilha;
   const temposValidos =
-    Number.isInteger(temposEditados.avisoAposMinutos) &&
-    temposEditados.avisoAposMinutos >= 5 &&
-    temposEditados.avisoAposMinutos <= 1440 &&
-    Number.isInteger(temposEditados.retornoAindaNaoMinutos) &&
-    temposEditados.retornoAindaNaoMinutos >= 1 &&
-    temposEditados.retornoAindaNaoMinutos <= 180 &&
-    Number.isInteger(temposEditados.retornosMaximos) &&
-    temposEditados.retornosMaximos >= 0 &&
-    temposEditados.retornosMaximos <= 10;
+    Number.isInteger(edicao.avisoAposMinutos) &&
+    edicao.avisoAposMinutos >= 5 &&
+    edicao.avisoAposMinutos <= 1440 &&
+    Number.isInteger(edicao.retornoAindaNaoMinutos) &&
+    edicao.retornoAindaNaoMinutos >= 1 &&
+    edicao.retornoAindaNaoMinutos <= 180 &&
+    Number.isInteger(edicao.retornosMaximos) &&
+    edicao.retornosMaximos >= 0 &&
+    edicao.retornosMaximos <= 10;
 
-  const salvarConfig = useMutation({
+  const salvando = operacoes.some(
+    (op) => op.tipo === "administracao-notificacao" && op.status === "pendente",
+  );
+  const ultimaOperacao = operacoes.find(
+    (op) => op.tipo === "administracao-notificacao",
+  );
+
+  const salvar = useMutation({
     meta: { skipAutoInvalidate: true },
-    mutationFn: (nova: {
-      blocos: ConfigBloco[];
-      avisoAposMinutos: number;
-      retornoAindaNaoMinutos: number;
-      retornosMaximos: number;
-    }) => api.salvarConfiguracaoLembretes(nova),
+    mutationFn: (nova: EdicaoAdministracao) =>
+      api.salvarConfiguracaoLembretes(nova),
     onSuccess: () => {
       setErro("");
-      setAviso("Salvando a configuração na planilha…");
+      setResultado("salvando");
       acompanharOperacao();
     },
-    onError: (e) =>
+    onError: (e) => {
+      setResultado("");
       setErro(
         e instanceof Error
           ? e.message
           : "Não consegui salvar a configuração. Tente de novo.",
-      ),
+      );
+    },
   });
-  const ocupado = salvando || alternar.isPending || salvarConfig.isPending;
+  const ocupado = salvando || salvar.isPending;
+
+  // O salvar só vira "salvo" quando a operação conclui (o servidor só
+  // conclui com a releitura confirmando todas as chaves) e a tela já
+  // mostra os valores novos, sem alteração pendente.
+  useEffect(() => {
+    if (resultado !== "salvando" || salvando) return;
+    if (ultimaOperacao?.status === "concluida" && !alterado) {
+      setResultado("salvo");
+    } else if (ultimaOperacao?.status === "erro") {
+      setResultado("");
+      setErro(
+        ultimaOperacao.erro ??
+          "Não consegui salvar na planilha. Suas alterações continuam aqui; tente de novo.",
+      );
+    }
+  }, [resultado, salvando, ultimaOperacao, alterado]);
 
   const alternarBloco = (
     bloco: string,
     campo: "lembrete" | "confirmacao" | "avisarQuemCuida",
   ) => {
-    salvarConfig.mutate({
-      blocos: blocos.map((b) =>
+    setResultado("");
+    setEdicao((atual) => ({
+      ...atual,
+      blocos: atual.blocos.map((b) =>
         b.bloco === bloco ? { ...b, [campo]: !b[campo] } : b,
       ),
-      ...tempos,
-    });
+    }));
   };
 
   const pausaValor = valorConfig(dados, CHAVE_PAUSA_LEMBRETES);
@@ -1879,7 +1892,7 @@ function Administracao({
 
   const campoTempo = (
     rotulo: string,
-    chave: keyof typeof temposEditados,
+    chave: "avisoAposMinutos" | "retornoAindaNaoMinutos" | "retornosMaximos",
     campos: Record<string, unknown>,
   ) => (
     <label className="block text-sm font-medium">
@@ -1887,14 +1900,16 @@ function Administracao({
       <input
         {...campos}
         aria-label={rotulo}
-        value={Number.isNaN(temposEditados[chave]) ? "" : temposEditados[chave]}
-        onChange={(e) =>
-          setTemposEditados((atual) => ({
+        disabled={ocupado}
+        value={Number.isNaN(edicao[chave]) ? "" : edicao[chave]}
+        onChange={(e) => {
+          setResultado("");
+          setEdicao((atual) => ({
             ...atual,
             [chave]: e.target.value === "" ? NaN : Number(e.target.value),
-          }))
-        }
-        className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)]"
+          }));
+        }}
+        className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
       />
     </label>
   );
@@ -1907,39 +1922,39 @@ function Administracao({
           <div>
             <p className="font-semibold">Notificação de confirmação</p>
             <p className="mt-1 text-sm text-[var(--dim)]">
-              {ativa
+              {edicao.notificacaoAtiva
                 ? `Ligada: se ${CONFIG_PUBLICA.nomeQuemToma} não registrar a confirmação do bloco, você é avisado aqui no Muse — sem e-mail.`
                 : `Desligada: nenhum aviso sai se a confirmação do bloco não for registrada.`}
             </p>
             {!linha && (
               <p className="mt-1 text-sm text-[var(--dim)]">
                 A chave ainda não aparece na planilha lida; toque em
-                Atualizar para reler, ou ligue aqui para criá-la.
+                Atualizar para reler, ou ligue aqui e salve para criá-la.
               </p>
             )}
           </div>
           <Interruptor
-            ligado={ativa}
+            ligado={edicao.notificacaoAtiva}
             rotulo="Notificação de confirmação"
             disabled={ocupado}
-            onClick={() => alternar.mutate(!ativa)}
+            onClick={() => {
+              setResultado("");
+              setEdicao((atual) => ({
+                ...atual,
+                notificacaoAtiva: !atual.notificacaoAtiva,
+              }));
+            }}
           />
         </div>
         <p className="mt-2 text-sm font-semibold" aria-live="polite">
           {ocupado
-            ? "Salvando na planilha…"
-            : ativa
-              ? "Serviço ligado"
-              : "Serviço desligado"}
+            ? "Salvando e aplicando na planilha…"
+            : alterado
+              ? "Alterações ainda não salvas — use “Salvar e aplicar” abaixo."
+              : ativaPlanilha
+                ? "Serviço ligado"
+                : "Serviço desligado"}
         </p>
-        {aviso && !salvando && (
-          <p className="mt-1 text-sm text-[var(--dim)]">{aviso}</p>
-        )}
-        {erro && (
-          <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
-            {erro}
-          </p>
-        )}
       </section>
 
       <section
@@ -1958,8 +1973,9 @@ function Administracao({
               configurado (só com o serviço de notificação ligado). “Ainda
               não” volta a perguntar no tempo de retorno, até o máximo de
               retornos por bloco; depois, silêncio até a janela do seu
-              aviso. A configuração fica na planilha e vale pros dois
-              lados.
+              aviso. Mexer nos interruptores não grava nada: o botão
+              “Salvar e aplicar” grava todas as alterações de uma vez na
+              planilha, e a configuração vale pros dois lados.
             </p>
           </BotaoInfo>
         </div>
@@ -1995,7 +2011,7 @@ function Administracao({
           <span>Avisar quem cuida</span>
         </div>
         <ul className="divide-y divide-[var(--border)]">
-          {blocos.map((b) => (
+          {edicao.blocos.map((b) => (
             <li
               key={b.bloco}
               className="grid grid-cols-[3.25rem_1fr_1fr_1fr] items-center gap-2 py-3"
@@ -2045,24 +2061,52 @@ function Administracao({
             "retornosMaximos",
             FIELDS.salvarConfiguracaoLembretes.retornosMaximos,
           )}
-          {temposAlterados && !temposValidos && (
+          {!temposValidos && (
             <p className="text-sm text-[#a33b3b]" role="alert">
               Confira os tempos: aviso de 5 a 1440 minutos, retorno de 1 a
               180 minutos e retornos de 0 a 10.
             </p>
           )}
-          <button
-            type="button"
-            disabled={ocupado || !temposAlterados || !temposValidos}
-            onClick={() =>
-              salvarConfig.mutate({ blocos, ...temposEditados })
-            }
-            className="rounded-full bg-[var(--accent)] px-4 py-2 font-bold text-[var(--on-accent)] disabled:opacity-50"
-          >
-            {salvarConfig.isPending || salvando
-              ? "Salvando…"
-              : "Salvar tempos"}
-          </button>
+        </div>
+
+        <div className="mt-5 border-t border-[var(--border)] pt-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={ocupado || !alterado || !temposValidos}
+              onClick={() => salvar.mutate(edicao)}
+              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-white disabled:opacity-50"
+            >
+              {ocupado ? "Salvando e aplicando…" : "Salvar e aplicar"}
+            </button>
+            {alterado && !ocupado && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErro("");
+                  setResultado("");
+                  setEdicao(daPlanilha);
+                }}
+                className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
+              >
+                Desfazer alterações
+              </button>
+            )}
+          </div>
+          <p className="mt-2 text-sm font-semibold" aria-live="polite">
+            {ocupado
+              ? "Gravando na planilha e relendo para confirmar… pode levar um minuto."
+              : resultado === "salvo" && !alterado
+                ? "✅ Salvo e aplicado — conferido na releitura da planilha."
+                : alterado
+                  ? "Você tem alterações não salvas. Nada muda na planilha até salvar."
+                  : "Nenhuma alteração para salvar."}
+          </p>
+          {erro && (
+            <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+              {erro}
+            </p>
+          )}
         </div>
       </section>
 
@@ -6119,7 +6163,8 @@ function Sobre({
             planilha, com data, bloco, horário da resposta e quem registrou. Na
             Administração de quem cuida, cada bloco tem lembrete, confirmação e aviso a
             quem cuida configuráveis, com os tempos de aviso e de retorno do “ainda não”;
-            a configuração fica na planilha e vale pros dois lados. Se o serviço estiver
+            mexer nos interruptores é edição local e o botão “Salvar e aplicar” grava
+            todas as alterações de uma vez na planilha, valendo pros dois lados. Se o serviço estiver
             ligado e o bloco tiver aviso a quem cuida, a falta de confirmação gera aviso
             para quem cuida aqui no Muse — sem e-mail. A pausa de quem toma vence a
             configuração: pausado, nenhum lembrete ou aviso sai.

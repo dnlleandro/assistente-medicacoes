@@ -1582,17 +1582,21 @@ export const Actions = {
     },
   }),
 
-  // Administração (1.5.0, só quem cuida): lembretes e confirmações
-  // configuráveis por bloco. Grava na Config, de uma vez, as três
-  // chaves de cada bloco ("bloco HH:MM lembrete/confirmação/avisar
-  // quem cuida", sim/não) e os três tempos gerais — assim a planilha
-  // fica com a configuração inteira explícita, sem depender de padrão
-  // de tela. A pausa de quem toma (CHAVE_PAUSA_LEMBRETES) e a chave do
-  // serviço de notificação não são tocadas aqui.
+  // Administração (1.5.0, só quem cuida; salvar de uma vez na 1.5.1):
+  // lembretes e confirmações configuráveis por bloco. A tela edita
+  // tudo localmente (interruptores e tempos) e o botão "Salvar e
+  // aplicar" manda a configuração inteira numa chamada só: grava na
+  // Config, de uma vez, a chave do serviço de notificação (quando
+  // enviada), as três chaves de cada bloco ("bloco HH:MM
+  // lembrete/confirmação/avisar quem cuida", sim/não) e os três
+  // tempos gerais — assim a planilha fica com a configuração inteira
+  // explícita, sem depender de padrão de tela. A pausa de quem toma
+  // (CHAVE_PAUSA_LEMBRETES) nunca é tocada aqui.
   salvarConfiguracaoLembretes: defineAction({
     description:
-      "Salva, na Administração de quem cuida, a configuração de lembretes e confirmações por bloco (lembrete, confirmação e avisar quem cuida, sim/não nas chaves 'bloco HH:MM ...' da aba Config) e os tempos gerais (aviso sem confirmação, retorno do 'ainda não' e retornos máximos por bloco), pelo agente, relendo a planilha para confirmar. Só quem cuida pode mudar.",
+      "Salva e aplica de uma vez, na Administração de quem cuida, toda a configuração: o serviço de notificação de confirmação (sim/não na chave 'notificação de confirmação ativa'), os lembretes e confirmações por bloco (lembrete, confirmação e avisar quem cuida, sim/não nas chaves 'bloco HH:MM ...' da aba Config) e os tempos gerais (aviso sem confirmação, retorno do 'ainda não' e retornos máximos por bloco), pelo agente, relendo a planilha para confirmar cada chave. Só quem cuida pode mudar.",
     request: z.object({
+      notificacaoAtiva: z.boolean().optional(),
       blocos: z
         .array(
           z.object({
@@ -1654,6 +1658,9 @@ export const Actions = {
       }
       const simNao = (ligado: boolean) => (ligado ? "sim" : "não");
       const itens: [string, string][] = [];
+      if (args.notificacaoAtiva !== undefined) {
+        itens.push([CHAVE_NOTIFICACAO, simNao(args.notificacaoAtiva)]);
+      }
       for (const b of blocos) {
         itens.push([`bloco ${b.bloco} lembrete`, simNao(b.lembrete)]);
         itens.push([`bloco ${b.bloco} confirmação`, simNao(b.confirmacao)]);
@@ -1672,16 +1679,16 @@ export const Actions = {
       return criarOperacao(
         ctx,
         "administracao-notificacao",
-        "Salvando a configuração de lembretes e confirmações",
+        "Salvando e aplicando a configuração da Administração",
         (operacaoId) =>
           [
-            `Atualize a configuração de lembretes e confirmações na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Atualize a configuração da Administração (notificação, lembretes e confirmações) na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `Pares chave/valor a gravar na aba Config, exatamente assim: ${JSON.stringify(itens)}`,
             ``,
             `1. Leia "Config!A1:B100" uma vez e monte o mapa das linhas existentes (número da linha contando o cabeçalho; chave comparada sem espaços nas pontas e sem diferenciar maiúsculas).`,
             `2. Para cada par: achando a chave, escreva só a célula do valor (spreadsheets values update, range "Config!B{R}", valueInputOption "RAW", values: [[valor]]), sem alterar a chave nem nenhuma outra célula. Não achando, escreva o par inteiro na primeira linha totalmente vazia (range "Config!A{N}:B{N}", RAW, values: [[chave, valor]]) e considere essa linha ocupada para os próximos pares, para nenhum par sobrescrever outro.`,
-            `3. Não toque em nenhuma outra chave da Config — em especial "${CHAVE_NOTIFICACAO}" e "${CHAVE_PAUSA_LEMBRETES}" ficam exatamente como estão.`,
+            `3. Não toque em nenhuma outra chave da Config — em especial "${CHAVE_PAUSA_LEMBRETES}" fica exatamente como está.`,
             `4. Leia "Config!A1:B100" de volta e confira cada par gravado. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
             `5. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na Config relida todas as chaves acima com os valores gravados.`,
             ``,

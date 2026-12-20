@@ -1,7 +1,7 @@
 name: "medication_assistant"
 title: "Assistente de Medicações"
 description: "Instala e opera um assistente de medicações com planilha Google como fonte da verdade, do zero ou a partir do link de uma planilha existente, com lembretes por bloco, estoque, receitas, exames e infusão."
-version: "1.5.0"
+version: "1.5.1"
 category: "Health and fitness"
 include_in_prompt: false
 compatibilidade:

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1 — 19/12/2026
+
+- Administração: interruptores são edição local com botão
+  "Salvar e aplicar" gravando tudo de uma vez. Código: 8492b18f.
+
 ## 1.5.0 — 19/12/2026
 
 - Lembretes e confirmações configuráveis por bloco na Administração
