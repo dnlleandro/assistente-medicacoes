@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.0 — 20/12/2026
+
+- Editar e desativar medicação; excluir definitivo só em inativo,
+  com reativar. Código: 5b60e24a.
+
 ## 1.7.0 — 20/12/2026
 
 - Cadastrar medicação na tela Medicações, só quem cuida: intervalo +

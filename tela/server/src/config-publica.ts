@@ -11,8 +11,9 @@
 // nenhum nome vem fixo no fonte):
 // - "quem-cuida": acompanha e administra (registra compra, corrige
 //   saldo, liga/desliga a notificação de confirmação, configura
-//   lembretes e confirmações por bloco nas Configurações e cadastra
-//   medicação nova no menu Medicações — áreas que quem toma não vê).
+//   lembretes e confirmações por bloco nas Configurações e cadastra,
+//   edita, desativa, reativa e exclui medicação no menu Medicações —
+//   áreas que quem toma não vê).
 // - "quem-toma": a tela é da pessoa que toma a medicação, com o
 //   Estoque somente leitura (sem registrar compra nem corrigir saldo,
 //   na tela e no servidor).
@@ -29,9 +30,9 @@
 // versão. O cálculo está documentado no manifesto da exportação.
 export const CONFIG_PUBLICA = {
   papel: "quem-cuida" as "quem-cuida" | "quem-toma",
-  versao: "1.7.0",
+  versao: "1.8.0",
   dataVersao: "20/12/2026",
-  codigoFonte: "e655f33a",
+  codigoFonte: "5b60e24a",
   titulo: "Medicações",
   // Nome da planilha Google compartilhada (fonte da verdade), como ela
   // se chama no Drive — separado do título da tela, que é genérico.

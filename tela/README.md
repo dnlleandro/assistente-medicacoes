@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.7.0
+# Código-fonte de referência da tela — skill 1.8.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -58,29 +58,40 @@ instalações. Não reescrever a tela a partir de especificação em texto.
   - Medicações (1.6.0 como tela dentro das Configurações — área
     renomeada de Administração na 1.6.0; menu próprio chamado
     Medicações, ao lado do botão Configurações, na 1.6.1; cadastro
-    de medicação nova na 1.7.0; só quem cuida): listagem do cadastro
-    com dose, cp por dose, intervalo, horário de início e horários,
-    mais a seção expansível "Cadastrar medicação" (nunca popup):
-    nome, dose, cp por dose, intervalo em horas, horário de início,
-    frequência diária ou semanal com o dia, controlado sim/não sem
-    pré-seleção e SUS sim/não. Os horários são calculados de
-    intervalo + início dentro do dia e mostrados antes de salvar,
-    para conferência; salvar grava a linha na aba Medicações com
-    Status ativo, Consumo cp/dia e Total dia calculados, intervalo
-    na coluna O ("Intervalo (horas)") e início na coluna P
-    ("Horário de início"), só concluindo com a releitura
-    confirmando a linha. Nome já cadastrado avisa e não grava.
-    Cadastro antigo sem O/P preenchidos deriva intervalo/início dos
-    horários para exibição (início = primeiro horário; intervalo =
-    diferença quando regular, senão "irregular"; semanal mostra o
-    dia). Quem toma não vê o menu Medicações nem o cadastro, e o
-    servidor recusa. Editar horários e ativar/desativar entram na
-    moldagem seguinte desta tela.
+    de medicação nova na 1.7.0; editar, desativar, reativar e
+    excluir na 1.8.0; só quem cuida): listagem do cadastro com dose,
+    cp por dose, intervalo, horário de início e horários, mais a
+    seção expansível "Cadastrar medicação" (nunca popup): nome, dose,
+    cp por dose, intervalo em horas, horário de início, frequência
+    diária ou semanal com o dia, controlado sim/não sem pré-seleção
+    e SUS sim/não. Os horários são calculados de intervalo + início
+    dentro do dia e mostrados antes de salvar, para conferência;
+    salvar grava a linha na aba Medicações com Status ativo, Consumo
+    cp/dia e Total dia calculados, intervalo na coluna O ("Intervalo
+    (horas)") e início na coluna P ("Horário de início"), só
+    concluindo com a releitura confirmando a linha. Nome já
+    cadastrado avisa e não grava. Cadastro antigo sem O/P
+    preenchidos deriva intervalo/início dos horários para exibição
+    (início = primeiro horário; intervalo = diferença quando
+    regular, senão "irregular"; semanal mostra o dia).
+  - Editar/desativar/excluir (1.8.0): cada medicamento tem Editar
+    (mesmos campos do cadastro, horários recalculados de intervalo +
+    início, conferência antes de salvar, grava na mesma linha sem
+    tocar Status, observação nem processo SUS; cp por dose em branco
+    mantém cp/consumo/total da linha) e Desativar (Status inativo:
+    sai da Hoje, dos lembretes e dos avisos, histórico e estoque
+    preservados). Inativos ficam recolhidos no fim da listagem, com
+    Reativar e Excluir definitivo — excluir só aparece em
+    medicamento já inativo, com confirmação explícita mostrando o
+    nome, e aí sim apaga a linha da aba Medicações (histórico e
+    estoque não são apagados). Tudo só conclui com a releitura
+    confirmando. Quem toma não vê o menu Medicações nem essas ações,
+    e o servidor recusa.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `e655f33a`
+## Código de conferência do fonte: `5b60e24a`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,
