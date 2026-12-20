@@ -69,6 +69,8 @@ export const operacoes = sqliteTable("operacoes", {
       "confirmacao-dose",
       "configuracoes-notificacao",
       "configuracoes-retencao",
+      "configuracoes-backup",
+      "backup-planilha",
       "cadastro-medicamento",
       "edicao-medicamento",
       "status-medicamento",

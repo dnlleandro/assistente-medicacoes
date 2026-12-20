@@ -2222,6 +2222,83 @@ function retencaoDaConfig(
   return resultado;
 }
 
+// ---- Backup da planilha (2.5.0, Configurações, só quem cuida) ----
+// Cópia da planilha inteira na pasta do projeto no Drive, com a data
+// no nome ("<nome da planilha> — backup automático/manual AAAA-MM-DD
+// HHmm"). O automático vem desligado por padrão; ligado, quem cuida
+// escolhe a frequência (Diário, Semanal ou Mensal) e por quantos
+// dias manter os backups. As chaves moram na Config da planilha
+// ("backup automático ativo", "backup frequência", "backup manter
+// dias", "último backup automático"); chave ausente vale o padrão
+// desligado/semanal/30 dias. A leitura tolera grafia um pouco
+// diferente da chave semeada (sem acento, por exemplo), igual ao
+// servidor. Ao fazer um backup — pelo botão "Fazer backup agora"
+// (manual) ou pela rotina do automático — os backups automáticos
+// mais antigos que os dias configurados vão para a lixeira do
+// Drive; backup manual nunca é apagado nessa limpeza.
+type FrequenciaBackup = "diario" | "semanal" | "mensal";
+interface ConfigBackup {
+  ativo: boolean;
+  frequencia: FrequenciaBackup;
+  manterDias: number;
+  ultimoAutomatico: string;
+}
+const BACKUP_PADRAO: ConfigBackup = {
+  ativo: false,
+  frequencia: "semanal",
+  manterDias: 30,
+  ultimoAutomatico: "",
+};
+
+function backupDaConfig(dados: Snapshot): ConfigBackup {
+  const achar = (canonica: string, aceita: (chave: string) => boolean) =>
+    dados.config.find(
+      (c) =>
+        normalizarChaveConfig(c.chave) === normalizarChaveConfig(canonica),
+    ) ??
+    dados.config.find((c) => aceita(normalizarChaveConfig(c.chave)));
+  const resultado: ConfigBackup = { ...BACKUP_PADRAO };
+  const linhaAtivo = achar(
+    "backup automático ativo",
+    (chave) =>
+      chave.includes("backup") &&
+      chave.includes("automatico") &&
+      !chave.includes("ultimo"),
+  );
+  if (linhaAtivo && linhaAtivo.valor.trim() !== "") {
+    resultado.ativo = ["sim", "true", "ativo", "ativa", "ligado"].includes(
+      linhaAtivo.valor.trim().toLowerCase(),
+    );
+  }
+  const linhaFrequencia = achar(
+    "backup frequência",
+    (chave) => chave.includes("backup") && chave.includes("frequencia"),
+  );
+  if (linhaFrequencia) {
+    const valor = normalizarChaveConfig(linhaFrequencia.valor);
+    if (valor.startsWith("diari")) resultado.frequencia = "diario";
+    else if (valor.startsWith("semanal")) resultado.frequencia = "semanal";
+    else if (valor.startsWith("mensal")) resultado.frequencia = "mensal";
+  }
+  const linhaDias = achar(
+    "backup manter dias",
+    (chave) =>
+      chave.includes("backup") &&
+      chave.includes("manter") &&
+      chave.includes("dia"),
+  );
+  const dias = linhaDias ? numeroPt(linhaDias.valor) : null;
+  if (dias !== null && Number.isFinite(dias)) {
+    resultado.manterDias = Math.min(3650, Math.max(1, Math.round(dias)));
+  }
+  const linhaUltimo = achar(
+    "último backup automático",
+    (chave) => chave.includes("backup") && chave.includes("ultimo"),
+  );
+  if (linhaUltimo) resultado.ultimoAutomatico = linhaUltimo.valor.trim();
+  return resultado;
+}
+
 // Bloco sem confirmação configurada não pede confirmação na tela Hoje.
 function confirmacaoAtivaDoBloco(dados: Snapshot, bloco: string): boolean {
   return configDoBloco(dados, bloco).confirmacao;
@@ -2483,6 +2560,151 @@ function Configuracoes({
     salvandoRetencao,
     ultimaOperacaoRetencao,
     retencaoAlterada,
+  ]);
+
+  // Backup da planilha (2.5.0): edição local própria, mesmo padrão
+  // da retenção — interruptor do automático (padrão desligado),
+  // frequência Diário/Semanal/Mensal e dias para manter; "Salvar e
+  // aplicar backup" grava as três chaves. O botão "Fazer backup
+  // agora" faz a cópia manual na hora, mesmo com o automático
+  // desligado, e a limpeza dos automáticos vencidos usa os dias já
+  // salvos na planilha.
+  const backupPlanilha = backupDaConfig(dados);
+  const [edicaoBackup, setEdicaoBackup] = useState<ConfigBackup>(backupPlanilha);
+  const backupAnterior = useRef(backupPlanilha);
+  // A assinatura da edição não inclui o último backup automático:
+  // ele muda sozinho quando um automático conclui e não é alteração
+  // de quem está editando aqui.
+  const assinaturaEdicaoBackup = (b: ConfigBackup) =>
+    JSON.stringify({
+      ativo: b.ativo,
+      frequencia: b.frequencia,
+      manterDias: b.manterDias,
+    });
+  const assinaturaBackup = assinaturaEdicaoBackup(backupPlanilha);
+  useEffect(() => {
+    const anterior = backupAnterior.current;
+    backupAnterior.current = backupPlanilha;
+    setEdicaoBackup((atual) =>
+      assinaturaEdicaoBackup(atual) === assinaturaEdicaoBackup(anterior)
+        ? backupPlanilha
+        : atual,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assinaturaBackup]);
+  const backupAlterado =
+    assinaturaEdicaoBackup(edicaoBackup) !== assinaturaBackup;
+  const diasBackupValidos =
+    Number.isInteger(edicaoBackup.manterDias) &&
+    edicaoBackup.manterDias >= 1 &&
+    edicaoBackup.manterDias <= 3650;
+  const [erroBackup, setErroBackup] = useState("");
+  const [resultadoBackup, setResultadoBackup] = useState<
+    "" | "salvando" | "salvo"
+  >("");
+  const salvandoBackup = operacoes.some(
+    (op) => op.tipo === "configuracoes-backup" && op.status === "pendente",
+  );
+  const ultimaOperacaoBackup = operacoes.find(
+    (op) => op.tipo === "configuracoes-backup",
+  );
+  const salvarBackup = useMutation({
+    meta: { skipAutoInvalidate: true },
+    mutationFn: (nova: ConfigBackup) =>
+      api.salvarConfiguracaoBackup({
+        ativo: nova.ativo,
+        frequencia: nova.frequencia,
+        manterDias: nova.manterDias,
+      }),
+    onSuccess: () => {
+      setErroBackup("");
+      setResultadoBackup("salvando");
+      acompanharOperacao();
+    },
+    onError: (e) => {
+      setResultadoBackup("");
+      setErroBackup(
+        e instanceof Error
+          ? e.message
+          : "Não consegui salvar o backup. Tente de novo.",
+      );
+    },
+  });
+  const ocupadoBackup = salvandoBackup || salvarBackup.isPending;
+  useEffect(() => {
+    if (resultadoBackup !== "salvando" || salvandoBackup) return;
+    if (ultimaOperacaoBackup?.status === "concluida" && !backupAlterado) {
+      setResultadoBackup("salvo");
+    } else if (ultimaOperacaoBackup?.status === "erro") {
+      setResultadoBackup("");
+      setErroBackup(
+        ultimaOperacaoBackup.erro ??
+          "Não consegui salvar na planilha. Suas alterações continuam aqui; tente de novo.",
+      );
+    }
+  }, [resultadoBackup, salvandoBackup, ultimaOperacaoBackup, backupAlterado]);
+
+  const [erroBackupAgora, setErroBackupAgora] = useState("");
+  const [resultadoBackupAgora, setResultadoBackupAgora] = useState<
+    "" | "fazendo" | "feito"
+  >("");
+  const [operacaoBackupAgora, setOperacaoBackupAgora] = useState<number | null>(
+    null,
+  );
+  const fazendoBackup = operacoes.some(
+    (op) => op.tipo === "backup-planilha" && op.status === "pendente",
+  );
+  const ultimaOperacaoBackupAgora = operacoes.find(
+    (op) => op.tipo === "backup-planilha",
+  );
+  const fazerBackupAgora = useMutation({
+    meta: { skipAutoInvalidate: true },
+    mutationFn: () => api.fazerBackupPlanilha({ automatico: false }),
+    onSuccess: (resposta) => {
+      setErroBackupAgora("");
+      if (resposta.executado && resposta.operacaoId !== null) {
+        setOperacaoBackupAgora(resposta.operacaoId);
+        setResultadoBackupAgora("fazendo");
+        acompanharOperacao();
+      } else {
+        setResultadoBackupAgora("");
+        setErroBackupAgora(
+          resposta.motivo || "O backup não foi feito. Tente de novo.",
+        );
+      }
+    },
+    onError: (e) => {
+      setResultadoBackupAgora("");
+      setErroBackupAgora(
+        e instanceof Error
+          ? e.message
+          : "Não consegui fazer o backup agora. Tente de novo.",
+      );
+    },
+  });
+  const ocupadoBackupAgora = fazendoBackup || fazerBackupAgora.isPending;
+  useEffect(() => {
+    if (resultadoBackupAgora !== "fazendo" || fazendoBackup) return;
+    if (
+      ultimaOperacaoBackupAgora?.id === operacaoBackupAgora &&
+      ultimaOperacaoBackupAgora.status === "concluida"
+    ) {
+      setResultadoBackupAgora("feito");
+    } else if (
+      ultimaOperacaoBackupAgora?.id === operacaoBackupAgora &&
+      ultimaOperacaoBackupAgora.status === "erro"
+    ) {
+      setResultadoBackupAgora("");
+      setErroBackupAgora(
+        ultimaOperacaoBackupAgora.erro ??
+          "Não consegui fazer o backup. Tente de novo.",
+      );
+    }
+  }, [
+    resultadoBackupAgora,
+    fazendoBackup,
+    ultimaOperacaoBackupAgora,
+    operacaoBackupAgora,
   ]);
 
   const pausaValor = valorConfig(dados, CHAVE_PAUSA_LEMBRETES);
@@ -2899,6 +3121,237 @@ function Configuracoes({
           {erroRetencao && (
             <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
               {erroRetencao}
+            </p>
+          )}
+        </div>
+      </section>
+
+      <section
+        aria-label="Backup da planilha"
+        className="rounded-[var(--radius)] bg-white p-5"
+      >
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-bold">💾 Backup da planilha</h2>
+          <BotaoInfo titulo="Backup da planilha">
+            <p>
+              Backup é uma <strong>cópia da planilha inteira</strong> na
+              pasta do projeto no Drive, com a data no nome:{" "}
+              <strong>
+                “{CONFIG_PUBLICA.nomePlanilha} — backup automático
+                AAAA-MM-DD HHmm”
+              </strong>{" "}
+              ou <strong>“— backup manual …”</strong> quando é pelo
+              botão “Fazer backup agora”. Se algo der errado na
+              planilha, é dessa cópia que se volta.
+            </p>
+            <p>
+              O <strong>backup automático</strong> vem{" "}
+              <strong>desligado por padrão</strong>. Ligando, você
+              escolhe se ele roda <strong>Diário</strong>,{" "}
+              <strong>Semanal</strong> ou <strong>Mensal</strong> e{" "}
+              <strong>por quantos dias manter</strong> os backups
+              (padrão: Semanal, manter 30 dias). Mexer aqui é edição
+              local: o botão <strong>Salvar e aplicar backup</strong>{" "}
+              grava na planilha e vale pros dois lados.
+            </p>
+            <p>
+              Ao fazer um backup — automático ou pelo botão — os{" "}
+              <strong>backups automáticos mais antigos</strong> que os
+              dias configurados vão para a lixeira do Drive.{" "}
+              <strong>Backup manual nunca é apagado</strong> nessa
+              limpeza: o que você fez pelo botão fica guardado até
+              você mesmo apagar no Drive.
+            </p>
+          </BotaoInfo>
+        </div>
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          Cópia da planilha inteira na pasta do projeto no Drive, com a
+          data no nome. Mexer aqui é edição local: nada muda na
+          planilha até salvar.
+        </p>
+
+        <div className="mt-4 flex items-start justify-between gap-4">
+          <div>
+            <p className="font-semibold">Backup automático</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {edicaoBackup.ativo
+                ? `Ligado: a planilha é copiada ${
+                    edicaoBackup.frequencia === "diario"
+                      ? "todo dia"
+                      : edicaoBackup.frequencia === "semanal"
+                        ? "toda semana"
+                        : "todo mês"
+                  } para a pasta do projeto no Drive.`
+                : "Desligado (padrão): nenhum backup automático é feito. O botão “Fazer backup agora” continua funcionando."}
+            </p>
+            {backupPlanilha.ultimoAutomatico && (
+              <p className="mt-1 text-sm font-medium">
+                Último backup automático: {backupPlanilha.ultimoAutomatico}
+              </p>
+            )}
+          </div>
+          <Interruptor
+            ligado={edicaoBackup.ativo}
+            rotulo="Backup automático"
+            disabled={ocupadoBackup}
+            onClick={() => {
+              setResultadoBackup("");
+              setEdicaoBackup((atual) => ({
+                ...atual,
+                ativo: !atual.ativo,
+              }));
+            }}
+          />
+        </div>
+
+        <div className="mt-4">
+          <p className="text-sm font-medium" id="backup-frequencia-rotulo">
+            Frequência do backup automático
+          </p>
+          <div
+            className="mt-2 flex flex-wrap gap-2"
+            role="group"
+            aria-labelledby="backup-frequencia-rotulo"
+          >
+            {(
+              [
+                { valor: "diario", rotulo: "Diário" },
+                { valor: "semanal", rotulo: "Semanal" },
+                { valor: "mensal", rotulo: "Mensal" },
+              ] as { valor: FrequenciaBackup; rotulo: string }[]
+            ).map((opcao) => (
+              <button
+                key={opcao.valor}
+                type="button"
+                aria-pressed={edicaoBackup.frequencia === opcao.valor}
+                aria-label={`Frequência do backup: ${opcao.rotulo}`}
+                disabled={ocupadoBackup || !edicaoBackup.ativo}
+                onClick={() => {
+                  setResultadoBackup("");
+                  setEdicaoBackup((atual) => ({
+                    ...atual,
+                    frequencia: opcao.valor,
+                  }));
+                }}
+                className={`rounded-full px-5 py-2.5 font-bold disabled:opacity-50 ${
+                  edicaoBackup.frequencia === opcao.valor
+                    ? "bg-[var(--accent-strong)] text-white"
+                    : "bg-white text-[var(--dim)] ring-1 ring-[var(--border)]"
+                }`}
+              >
+                {opcao.rotulo}
+              </button>
+            ))}
+          </div>
+          {!edicaoBackup.ativo && (
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              Ligue o backup automático para escolher a frequência e os
+              dias para manter.
+            </p>
+          )}
+        </div>
+
+        <label className="mt-4 block text-sm font-medium">
+          Manter os backups por quantos dias
+          <input
+            {...FIELDS.salvarConfiguracaoBackup.manterDias}
+            aria-label="Manter os backups por quantos dias"
+            disabled={ocupadoBackup || !edicaoBackup.ativo}
+            value={
+              Number.isNaN(edicaoBackup.manterDias)
+                ? ""
+                : edicaoBackup.manterDias
+            }
+            onChange={(e) => {
+              setResultadoBackup("");
+              setEdicaoBackup((atual) => ({
+                ...atual,
+                manterDias:
+                  e.target.value === "" ? NaN : Number(e.target.value),
+              }));
+            }}
+            className="mt-1 w-full rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-base text-[var(--text)] disabled:opacity-50"
+          />
+        </label>
+        {!diasBackupValidos && (
+          <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+            Confira os dias: de 1 a 3650.
+          </p>
+        )}
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          Ao fazer um backup, os automáticos mais antigos que{" "}
+          {Number.isNaN(edicaoBackup.manterDias)
+            ? "…"
+            : edicaoBackup.manterDias}{" "}
+          dias vão para a lixeira do Drive. Backup manual nunca é
+          apagado nessa limpeza.
+        </p>
+
+        <div className="mt-5 border-t border-[var(--border)] pt-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={ocupadoBackup || !backupAlterado || !diasBackupValidos}
+              onClick={() => salvarBackup.mutate(edicaoBackup)}
+              className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-white disabled:opacity-50"
+            >
+              {ocupadoBackup
+                ? "Salvando e aplicando…"
+                : "Salvar e aplicar backup"}
+            </button>
+            {backupAlterado && !ocupadoBackup && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErroBackup("");
+                  setResultadoBackup("");
+                  setEdicaoBackup(backupPlanilha);
+                }}
+                className="rounded-full bg-white px-4 py-2 font-semibold text-[var(--dim)] ring-1 ring-[var(--border)]"
+              >
+                Desfazer alterações do backup
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={ocupadoBackupAgora}
+              onClick={() => fazerBackupAgora.mutate()}
+              className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50"
+            >
+              {ocupadoBackupAgora ? "Fazendo backup…" : "Fazer backup agora"}
+            </button>
+          </div>
+          <p className="mt-2 text-sm font-semibold" aria-live="polite">
+            {ocupadoBackup
+              ? "Gravando na planilha e relendo para confirmar… pode levar um minuto."
+              : resultadoBackup === "salvo" && !backupAlterado
+                ? "✅ Salvo e aplicado — conferido na releitura da planilha."
+                : backupAlterado
+                  ? "Você tem alterações de backup não salvas. Nada muda na planilha até salvar."
+                  : "Nenhuma alteração de backup para salvar."}
+          </p>
+          {backupAlterado && !ocupadoBackupAgora && (
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              “Fazer backup agora” usa os dias já salvos na planilha para
+              limpar os automáticos vencidos — salve antes se quiser que
+              os dias novos valham já nesta cópia.
+            </p>
+          )}
+          <p className="mt-2 text-sm font-semibold" aria-live="polite">
+            {ocupadoBackupAgora
+              ? "Copiando a planilha para a pasta do projeto no Drive e limpando os automáticos vencidos… pode levar um minuto."
+              : resultadoBackupAgora === "feito"
+                ? "✅ Backup feito — cópia guardada na pasta do projeto no Drive, com a data no nome."
+                : ""}
+          </p>
+          {erroBackup && (
+            <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+              {erroBackup}
+            </p>
+          )}
+          {erroBackupAgora && (
+            <p className="mt-2 text-sm text-[#a33b3b]" role="alert">
+              {erroBackupAgora}
             </p>
           )}
         </div>
@@ -8767,36 +9220,6 @@ function Sobre({
   exames: Exame[];
   fechar: () => void;
 }) {
-  function exportar() {
-    const agora = agoraSP();
-    const conteudo = {
-      projeto: CONFIG_PUBLICA.titulo,
-      versao: CONFIG_PUBLICA.versao,
-      codigoFonte: CONFIG_PUBLICA.codigoFonte,
-      papel: CONFIG_PUBLICA.papel,
-      esquemaPlanilha: "v3.1",
-      dataVersao: CONFIG_PUBLICA.dataVersao,
-      idealizadoPor: CONFIG_PUBLICA.nomeQuemCuida,
-      exportadoEm: agora.data,
-      fonte: "planilha Google compartilhada",
-      medicacoes: dados?.medicacoes ?? [],
-      estoque: dados?.estoque ?? [],
-      receitas: dados?.receitas ?? [],
-      config: dados?.config ?? [],
-      infusao,
-      exames,
-    };
-    const blob = new Blob([JSON.stringify(conteudo, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "medicacoes-projeto.json";
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
   return (
     <div
       role="dialog"
@@ -8952,28 +9375,26 @@ function Sobre({
             saldos iguais — o saldo não muda. Apagar é definitivo.
           </p>
           <p>
+            <strong>Backup da planilha:</strong> nas Configurações de
+            quem cuida, a seção Backup da planilha copia a planilha
+            inteira para a pasta do projeto no Drive, com a data no
+            nome. O backup automático vem desligado por padrão;
+            ligando, dá para escolher se ele roda Diário, Semanal ou
+            Mensal e por quantos dias manter os backups (padrão:
+            Semanal, 30 dias), com edição local e botão “Salvar e
+            aplicar backup”. O botão “Fazer backup agora” faz a cópia
+            manual na hora, mesmo com o automático desligado. Ao
+            fazer um backup, os automáticos mais antigos que os dias
+            configurados vão para a lixeira do Drive — backup manual
+            nunca é apagado nessa limpeza.
+          </p>
+          <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e
             neste painel. O painel registra a confirmação que a pessoa faz, mas não substitui a
             orientação médica: ele só organiza horários, estoque e receitas a partir do que está
             cadastrado. Dose ou horário errados na planilha aparecem errados aqui — a correção é
             sempre no cadastro, com o médico.
           </p>
-        </section>
-
-        <section className="mt-4 rounded-[var(--radius)] bg-white p-5">
-          <h3 className="text-lg font-bold">⚙️ Manutenção</h3>
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            Baixa um arquivo com o estado atual do projeto (medicações, estoque, receitas e
-            configurações) para conferência e cópia de segurança.
-          </p>
-          <button
-            type="button"
-            onClick={exportar}
-            disabled={!dados}
-            className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)] disabled:opacity-50"
-          >
-            Exportar projeto
-          </button>
         </section>
 
         <p className="pt-6 text-center text-sm text-[var(--dim)]">

@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.4.0
+# Código-fonte de referência da tela — skill 2.5.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -199,18 +199,50 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     guardado, e a operação só conclui com a releitura conferindo
     nenhum registro anterior ao limite e os saldos iguais aos de
     antes da limpeza (tolerância só para a baixa de consumo; saldo
-    acima do esperado reprova). Apagar é definitivo; backup da
-    planilha é feito fora da tela, antes de ligar a retenção. A
+    acima do esperado reprova). Apagar é definitivo — a cópia de
+    segurança é o backup da planilha (2.5.0). A
     rotina da baixa diária, que escreve em Movimentos fora da tela,
     segue a mesma retenção: depois da baixa, consolida e limpa
     igual. Pré-requisito na planilha: as seis chaves de retenção na
     Config (semeadas uma vez, com backup, fora da tela; sem elas,
     valem os padrões acima).
+  - Backup da planilha (2.5.0): nas Configurações de quem cuida
+    (quem toma não vê e o servidor recusa), seção "Backup da
+    planilha" — cópia da planilha inteira na pasta do projeto no
+    Drive, com a data no nome ("<nome da planilha> — backup
+    automático AAAA-MM-DD HHmm" ou "— backup manual ..."). O backup
+    automático vem desligado por padrão; ligando, escolhe-se a
+    frequência (Diário, Semanal ou Mensal; padrão Semanal) e por
+    quantos dias manter os backups (padrão 30). Edição local com
+    botão "Salvar e aplicar backup": grava sim/não, a frequência e
+    os dias nas chaves "backup automático ativo", "backup
+    frequência" e "backup manter dias" da Config (a leitura tolera
+    grafia um pouco diferente da chave semeada), só concluindo com
+    a releitura confirmando. O botão "Fazer backup agora" faz a
+    cópia manual na hora, mesmo com o automático desligado. Quem
+    executa o automático é a rotina de quem cuida, lendo as chaves
+    e chamando a ação fazerBackupPlanilha com automatico=true
+    quando vence (sem nenhum automático feito ainda, vence ao
+    ligar; depois, diário 1 dia, semanal 7 dias e mensal 30 dias
+    depois do último — a ação confere de novo e responde
+    executado=false sem duplicar se estiver desligado ou sem
+    vencer). Concluído um automático, a data/hora vai para a chave
+    "último backup automático" e é conferida na releitura; manual
+    não mexe na Config. Ao fazer um backup — manual ou automático
+    — os backups automáticos mais antigos que os dias configurados
+    (contando hoje) vão para a lixeira do Drive; backup manual
+    nomeado nunca é apagado nessa limpeza, nem a planilha original
+    nem qualquer outro arquivo da pasta. Pré-requisito na planilha:
+    as quatro chaves de backup na Config (semeadas uma vez, com
+    backup, fora da tela; sem elas, valem os padrões acima). A
+    antiga "Manutenção" do Sobre (exportar o projeto em JSON para
+    importar em outro lugar) foi removida: cópia de segurança é
+    este backup.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `20e9bbf3`
+## Código de conferência do fonte: `5ef0caba`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

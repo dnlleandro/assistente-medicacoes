@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.0 — 20/12/2026
+
+- Backup da planilha configurável nas Configurações; manutenção
+  antiga removida do Sobre. Código: 5ef0caba.
+
 ## 2.4.0 — 20/12/2026
 
 - Retenção de registros configurável: Separações, Confirmações e

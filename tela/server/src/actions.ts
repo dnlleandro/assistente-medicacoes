@@ -93,8 +93,9 @@ const CHAVE_PROXIMO_ID_MEDICACAO = "próximo ID de medicação";
 // que passou do prazo, a soma antiga de cada medicamento vira uma
 // linha "saldo de abertura" na data do limite, e a operação só conclui
 // com a releitura conferindo os saldos iguais aos de antes da limpeza
-// — apagar sem consolidar quebraria o saldo. Backup da planilha não é
-// da tela: é migração/cópia feita fora, antes de ligar a retenção.
+// — apagar sem consolidar quebraria o saldo. O backup da planilha
+// (2.5.0, seção própria nas Configurações) é a cópia de segurança
+// dessa limpeza e de qualquer acidente na planilha.
 type TabelaRetencao = "separacoes" | "confirmacoes" | "movimentos";
 interface RetencaoTabela {
   ativa: boolean;
@@ -124,6 +125,42 @@ const CHAVES_RETENCAO: Record<
     dias: "retenção movimentos dias",
     token: "movimento",
   },
+};
+// Backup da planilha (2.5.0, seção "Backup da planilha" nas
+// Configurações, só quem cuida): cópia da planilha inteira na pasta
+// do projeto no Drive, com a data no nome — "<nome da planilha> —
+// backup automático AAAA-MM-DD HHmm" ou "— backup manual ...". O
+// automático vem DESLIGADO por padrão; ligado, quem cuida escolhe a
+// frequência (diário, semanal ou mensal) e por quantos dias manter os
+// backups. As chaves moram na Config (semeadas uma vez, fora da
+// tela): "backup automático ativo" (sim/não, padrão não), "backup
+// frequência" (diário/semanal/mensal, padrão semanal), "backup manter
+// dias" (padrão 30) e "último backup automático" (data/hora do
+// último automático feito, gravada ao concluir um). Ao fazer um
+// backup — manual pelo botão "Fazer backup agora" ou automático pela
+// rotina de quem cuida, que lê estas chaves e chama a ação
+// fazerBackupPlanilha com automatico=true quando vence — os backups
+// AUTOMÁTICOS mais antigos que os dias configurados vão para a
+// lixeira do Drive; backup manual nomeado NUNCA é apagado nessa
+// limpeza. A antiga "Manutenção" do Sobre (exportar o projeto em
+// JSON para importar em outro lugar) foi removida na 2.5.0: cópia de
+// segurança agora é este backup da planilha.
+type FrequenciaBackup = "diario" | "semanal" | "mensal";
+interface ConfigBackup {
+  ativo: boolean;
+  frequencia: FrequenciaBackup;
+  manterDias: number;
+  ultimoAutomatico: string;
+}
+const CHAVE_BACKUP_ATIVO = "backup automático ativo";
+const CHAVE_BACKUP_FREQUENCIA = "backup frequência";
+const CHAVE_BACKUP_MANTER_DIAS = "backup manter dias";
+const CHAVE_BACKUP_ULTIMO = "último backup automático";
+const BACKUP_PADRAO: ConfigBackup = {
+  ativo: false,
+  frequencia: "semanal",
+  manterDias: 30,
+  ultimoAutomatico: "",
 };
 const FUSO = CONFIG.fuso;
 const STALE_MS = 60 * 60 * 1000;
@@ -557,6 +594,80 @@ function retencaoDaConfig(
   return resultado;
 }
 
+// Backup vigente a partir das chaves da Config do retrato; chave
+// ausente ou valor ilegível vale o padrão (2.5.0): automático
+// desligado, frequência semanal, manter 30 dias. A leitura tolera
+// grafia um pouco diferente da chave semeada (sem acento, por
+// exemplo), igual à retenção e à tela.
+function backupDaConfig(
+  config: { chave: string; valor: string }[],
+): ConfigBackup {
+  const achar = (canonica: string, aceita: (chave: string) => boolean) =>
+    config.find(
+      (c) => normalizarChaveConfig(c.chave) === normalizarChaveConfig(canonica),
+    ) ??
+    config.find((c) => aceita(normalizarChaveConfig(c.chave)));
+  const resultado: ConfigBackup = { ...BACKUP_PADRAO };
+  const linhaAtivo = achar(
+    CHAVE_BACKUP_ATIVO,
+    (chave) =>
+      chave.includes("backup") &&
+      chave.includes("automatico") &&
+      !chave.includes("ultimo"),
+  );
+  if (linhaAtivo && linhaAtivo.valor.trim() !== "") {
+    resultado.ativo = ["sim", "true", "ativo", "ativa", "ligado"].includes(
+      linhaAtivo.valor.trim().toLowerCase(),
+    );
+  }
+  const linhaFrequencia = achar(
+    CHAVE_BACKUP_FREQUENCIA,
+    (chave) => chave.includes("backup") && chave.includes("frequencia"),
+  );
+  if (linhaFrequencia) {
+    const valor = normalizarChaveConfig(linhaFrequencia.valor);
+    if (valor.startsWith("diari")) resultado.frequencia = "diario";
+    else if (valor.startsWith("semanal")) resultado.frequencia = "semanal";
+    else if (valor.startsWith("mensal")) resultado.frequencia = "mensal";
+  }
+  const linhaDias = achar(
+    CHAVE_BACKUP_MANTER_DIAS,
+    (chave) =>
+      chave.includes("backup") && chave.includes("manter") && chave.includes("dia"),
+  );
+  const dias = linhaDias ? numeroPt(linhaDias.valor) : null;
+  if (dias !== null && Number.isFinite(dias)) {
+    resultado.manterDias = Math.min(3650, Math.max(1, Math.round(dias)));
+  }
+  const linhaUltimo = achar(
+    CHAVE_BACKUP_ULTIMO,
+    (chave) => chave.includes("backup") && chave.includes("ultimo"),
+  );
+  if (linhaUltimo) resultado.ultimoAutomatico = linhaUltimo.valor.trim();
+  return resultado;
+}
+
+// O backup automático venceu? Sem nenhum automático feito ainda,
+// vence na hora em que é ligado. Depois: diário vence 1 dia depois
+// do último, semanal 7 dias depois e mensal 30 dias depois. É esta conta que a rotina de quem cuida usa (chamando
+// fazerBackupPlanilha com automatico=true, que confere de novo aqui
+// para nunca duplicar backup do mesmo período).
+function backupAutomaticoVencido(backup: ConfigBackup): boolean {
+  if (!backup.ativo) return false;
+  const ultimo = parseDataHoraPlanilha(backup.ultimoAutomatico);
+  if (!ultimo) return true;
+  const hoje = hojeISO();
+  if (backup.frequencia === "diario") {
+    return hoje >= somarDiasISO(ultimo.data, 1);
+  }
+  if (backup.frequencia === "semanal") {
+    return hoje >= somarDiasISO(ultimo.data, 7);
+  }
+  // Mensal vence 30 dias depois do último, igual à rotina diária de
+  // quem cuida que chama esta ação.
+  return hoje >= somarDiasISO(ultimo.data, 30);
+}
+
 function hojeISO(): string {
   const [dia = "01", mes = "01", ano = "2026"] = agoraSP().data.split("/");
   return `${ano}-${mes}-${dia}`;
@@ -892,6 +1003,17 @@ type VerificacaoBase =
       tipo: "retencao-config";
       valores: Record<TabelaRetencao, RetencaoTabela>;
     }
+  // Backup da planilha (2.5.0): salvar a configuração confere as três
+  // chaves relidas pela leitura tolerante da Config; fazer o backup
+  // automático confere a chave do último backup automático já com a
+  // data/hora desta cópia (a cópia em si é conferida pelo agente na
+  // pasta do Drive antes de reler; no manual, a releitura confirma a
+  // planilha intacta e a cópia conferida no Drive).
+  | {
+      tipo: "backup-config";
+      valores: { ativo: boolean; frequencia: FrequenciaBackup; manterDias: number };
+    }
+  | { tipo: "backup-feito"; automatico: boolean; carimbo: string }
   // Operação cuja única conferência é a retenção (gravação em
   // Movimentos com consolidação, 2.4.0).
   | { tipo: "retencao" };
@@ -998,6 +1120,21 @@ function verificacaoConfere(verificacao: Verificacao, dados: Snapshot): boolean 
       (tabela) =>
         lida[tabela].ativa === verificacao.valores[tabela].ativa &&
         lida[tabela].dias === verificacao.valores[tabela].dias,
+    );
+  }
+  if (verificacao.tipo === "backup-config") {
+    const lida = backupDaConfig(dados.config);
+    return (
+      lida.ativo === verificacao.valores.ativo &&
+      lida.frequencia === verificacao.valores.frequencia &&
+      lida.manterDias === verificacao.valores.manterDias
+    );
+  }
+  if (verificacao.tipo === "backup-feito") {
+    if (!verificacao.automatico) return true;
+    return campoConfere(
+      verificacao.carimbo,
+      backupDaConfig(dados.config).ultimoAutomatico,
     );
   }
   if (verificacao.tipo === "separacao-lote") {
@@ -1128,6 +1265,8 @@ async function criarOperacao(
     | "confirmacao-dose"
     | "configuracoes-notificacao"
     | "configuracoes-retencao"
+    | "configuracoes-backup"
+    | "backup-planilha"
     | "cadastro-medicamento"
     | "edicao-medicamento"
     | "status-medicamento"
@@ -2693,6 +2832,173 @@ export const Actions = {
           },
         },
       );
+    },
+  }),
+
+  // Configurações — Backup da planilha (2.5.0, só quem cuida): a
+  // seção "Backup da planilha" edita localmente o interruptor do
+  // backup automático (padrão desligado), a frequência (diário,
+  // semanal ou mensal; padrão semanal) e por quantos dias manter os
+  // backups (padrão 30), e o botão "Salvar e aplicar backup" grava
+  // as três chaves na Config de uma vez, só concluindo com a
+  // releitura confirmando. A chave do último backup automático não
+  // é tocada aqui. Quem executa o automático é a rotina de quem
+  // cuida, lendo estas chaves e chamando fazerBackupPlanilha com
+  // automatico=true quando vence; o botão "Fazer backup agora"
+  // chama a mesma ação como manual. Quem toma não vê a seção e o
+  // servidor recusa.
+  salvarConfiguracaoBackup: defineAction({
+    description:
+      "Salva e aplica de uma vez, na seção Backup da planilha das Configurações de quem cuida, o backup automático da planilha: interruptor (padrão desligado), frequência Diário, Semanal ou Mensal (padrão Semanal) e por quantos dias manter os backups (padrão 30), gravando nas chaves de backup da aba Config pelo agente e relendo a planilha para confirmar. Só quem cuida pode mudar.",
+    request: z.object({
+      ativo: z.boolean(),
+      frequencia: z.enum(["diario", "semanal", "mensal"]),
+      manterDias: z.number().int().min(1).max(3650),
+    }),
+    response: z.object({ operacaoId: z.number() }),
+    async handler(ctx, args) {
+      exigirQuemCuida(
+        "Configurações",
+        "As Configurações ficam com quem cuida: nesta instalação (quem toma) o backup da planilha não pode ser configurado.",
+      );
+      const frequenciaTexto =
+        args.frequencia === "diario"
+          ? "diário"
+          : args.frequencia === "semanal"
+            ? "semanal"
+            : "mensal";
+      const itens: [string, string][] = [
+        [CHAVE_BACKUP_ATIVO, args.ativo ? "sim" : "não"],
+        [CHAVE_BACKUP_FREQUENCIA, frequenciaTexto],
+        [CHAVE_BACKUP_MANTER_DIAS, String(args.manterDias)],
+      ];
+      return criarOperacao(
+        ctx,
+        "configuracoes-backup",
+        "Salvando e aplicando a configuração de backup da planilha",
+        (operacaoId) =>
+          [
+            `Atualize a configuração de backup da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            ``,
+            `Pares chave/valor a gravar na aba Config, exatamente assim: ${JSON.stringify(itens)}`,
+            ``,
+            `1. Leia "Config!A1:B100" uma vez e monte o mapa das linhas existentes. Para cada par: ache a linha cuja chave (coluna A, sem espaços nas pontas, sem diferenciar maiúsculas nem acentos) é a chave do par — ou, se ela não existir com essa grafia, a linha cuja chave contém "backup" e, conforme o par, "automático" sem "último" (interruptor), "frequência" ou "manter" + "dias": é a mesma chave semeada com grafia um pouco diferente, atualize o valor dela sem renomear a chave e sem criar outra. Achando a linha, escreva só a célula do valor (spreadsheets values update, range "Config!B{R}", valueInputOption "RAW", values: [[valor]]). Não achando nenhuma, escreva o par inteiro na primeira linha totalmente vazia (range "Config!A{N}:B{N}", RAW, values: [[chave, valor]]) e considere essa linha ocupada para os próximos pares.`,
+            `2. Não toque em nenhuma outra chave da Config — em especial "${CHAVE_BACKUP_ULTIMO}" e "${CHAVE_PAUSA_LEMBRETES}" ficam exatamente como estão. Não faça backup nesta operação: é só a configuração.`,
+            `3. Leia "Config!A1:B100" de volta e confira cada par gravado. Se algo falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `4. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na Config relida as chaves de backup com os valores gravados.`,
+            ``,
+            instrucoesLeitura(),
+          ].join("\n"),
+        {
+          verificacao: {
+            tipo: "backup-config",
+            valores: {
+              ativo: args.ativo,
+              frequencia: args.frequencia,
+              manterDias: args.manterDias,
+            },
+          },
+        },
+      );
+    },
+  }),
+
+  // Fazer backup da planilha agora (2.5.0, só quem cuida): copia a
+  // planilha inteira para a pasta do projeto no Drive, com a data no
+  // nome ("<nome da planilha> — backup manual AAAA-MM-DD HHmm" pelo
+  // botão da tela; "— backup automático ..." quando a rotina de
+  // quem cuida chama com automatico=true). Ao fazer, os backups
+  // automáticos mais antigos que os dias configurados para manter
+  // vão para a lixeira do Drive — backup manual nomeado nunca é
+  // apagado nessa limpeza, nem a planilha original nem qualquer
+  // outro arquivo da pasta. Automático só roda se estiver ligado na
+  // Config e vencido pela frequência (sem nenhum feito ainda, vence
+  // ao ligar); desligado ou sem vencer, responde executado=false
+  // sem criar operação — a rotina pode chamar todo dia sem duplicar
+  // backup. Concluído um automático, a data/hora dele é gravada na
+  // chave do último backup automático e conferida na releitura.
+  fazerBackupPlanilha: defineAction({
+    description:
+      "Faz agora um backup da planilha: copia a planilha inteira para a pasta do projeto no Drive com a data no nome (backup manual pelo botão Fazer backup agora das Configurações; com automatico=true, é o backup automático da rotina de quem cuida, que só roda se estiver ligado na Config e vencido pela frequência diária, semanal ou mensal), apaga para a lixeira do Drive os backups automáticos mais antigos que os dias configurados para manter — nunca os manuais — e, no automático, grava a data na chave do último backup automático, relendo a planilha para confirmar. Só quem cuida pode pedir.",
+    request: z.object({ automatico: z.boolean().default(false) }),
+    response: z.object({
+      operacaoId: z.number().nullable(),
+      executado: z.boolean(),
+      motivo: z.string(),
+    }),
+    async handler(ctx, args) {
+      exigirQuemCuida(
+        "Backup da planilha",
+        "O backup da planilha fica com quem cuida: nesta instalação (quem toma) ele não pode ser feito nem configurado.",
+      );
+      const atual = await lerSnapshot(ctx);
+      const backup = backupDaConfig(atual?.dados.config ?? []);
+      if (args.automatico && !backup.ativo) {
+        return {
+          operacaoId: null,
+          executado: false,
+          motivo:
+            "Backup automático desligado nas Configurações: nenhum backup foi feito.",
+        };
+      }
+      if (args.automatico && !backupAutomaticoVencido(backup)) {
+        return {
+          operacaoId: null,
+          executado: false,
+          motivo: `Backup automático ainda não venceu (frequência ${backup.frequencia === "diario" ? "diária" : backup.frequencia}; último em ${backup.ultimoAutomatico || "—"}): nenhum backup foi feito.`,
+        };
+      }
+      // Um backup por vez: dois simultâneos copiariam a planilha em
+      // dobro e a limpeza de um poderia brigar com a cópia do outro.
+      const db = ctx.db<typeof schema>();
+      const pendentes = await db
+        .select()
+        .from(schema.operacoes)
+        .where(eq(schema.operacoes.status, "pendente"));
+      if (pendentes.some((op) => op.tipo === "backup-planilha")) {
+        throw new Error(
+          "Já há um backup da planilha em andamento — nada foi copiado de novo. Aguarde ele concluir e tente de novo.",
+        );
+      }
+      const agora = agoraSP();
+      const nomeBackup = `${CONFIG.nomePlanilha} — backup ${args.automatico ? "automático" : "manual"} ${hojeISO()} ${agora.hora.replace(":", "")}`;
+      const carimbo = `${agora.data} ${agora.hora}`;
+      const limiteISO = somarDiasISO(hojeISO(), -(backup.manterDias - 1));
+      const limiteBR = isoParaBR(limiteISO);
+      const resultado = await criarOperacao(
+        ctx,
+        "backup-planilha",
+        args.automatico
+          ? `Fazendo o backup automático da planilha (${nomeBackup})`
+          : `Fazendo backup manual da planilha (${nomeBackup})`,
+        (operacaoId) =>
+          [
+            `Faça um backup ${args.automatico ? "automático" : "manual"} da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}): copie a planilha inteira para a pasta do projeto no Drive (id ${PASTA_PROJETO_ID}) e limpe os backups automáticos vencidos. Use o conector Google Drive (/opt/hatch/bin/hatch_gws_cli drive ...) e, ${args.automatico ? "para gravar a data do último backup automático, " : ""}o Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...). Faça só o que os passos abaixo mandam, nada além: apagar backup é definitivo para a pasta (vai para a lixeira do Drive).`,
+            ``,
+            `1. Copie a planilha: /opt/hatch/bin/hatch_gws_cli drive files copy --params '{"fileId":"${PLANILHA_ID}","ignoreDefaultVisibility":true}' --json '{"name":${JSON.stringify(nomeBackup)},"parents":["${PASTA_PROJETO_ID}"]}'. O nome da cópia é exatamente "${nomeBackup}" e o destino é exatamente a pasta do projeto (id ${PASTA_PROJETO_ID}): NÃO procure pasta pelo nome, NÃO crie pasta nova e NÃO copie para outro lugar. Se a cópia falhar, chame a ação registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare sem apagar nada.`,
+            `2. Confira a cópia criada com drive files get (fields id,name,parents,mimeType,webViewLink) usando o id retornado: o nome precisa ser exatamente "${nomeBackup}" e os parents precisam incluir ${PASTA_PROJETO_ID}. Se não conferir, chame registrarFalhaOperacao com operacaoId ${operacaoId} e um erro dizendo o que o Drive mostra, e pare sem apagar nada.`,
+            `3. LIMPEZA DOS BACKUPS AUTOMÁTICOS VENCIDOS (manter ${backup.manterDias} dia(s), contando hoje: ficam os automáticos de ${limiteBR} em diante): liste os arquivos da pasta do projeto com drive files list --params '{"q":"'${PASTA_PROJETO_ID}' in parents and trashed=false","pageSize":100,"fields":"nextPageToken,files(id,name,mimeType,parents)"}' e siga o nextPageToken até acabar. Para cada arquivo cujo nome seja exatamente "${CONFIG.nomePlanilha} — backup automático AAAA-MM-DD" ou "${CONFIG.nomePlanilha} — backup automático AAAA-MM-DD HHmm" (data nesse formato logo depois de "backup automático ", com ou sem a hora HHmm no fim — a rotina do automático nomeia só com a data) com a data ANTERIOR a ${limiteISO}, mova para a lixeira: drive files update --params '{"fileId":"<id>"}' --json '{"trashed":true}'. NUNCA apague: backup manual (nome com "backup manual"), a cópia recém-criada no passo 1, a planilha original (id ${PLANILHA_ID}), as subpastas de receitas/exames nem qualquer outro arquivo que não case exatamente com o padrão de backup automático vencido. Nome parecido mas fora do padrão fica. Se a listagem ou alguma exclusão falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e um erro dizendo que a cópia "${nomeBackup}" foi feita mas a limpeza dos automáticos vencidos falhou, e pare.`,
+            ...(args.automatico
+              ? [
+                  `4. Grave a data deste backup automático na Config da planilha: leia "Config!A1:B100", ache a linha cuja chave (sem espaços nas pontas, sem diferenciar maiúsculas nem acentos) é "${CHAVE_BACKUP_ULTIMO}" — ou, se ela não existir com essa grafia, a linha cuja chave contém "backup" e "último" — e escreva só a célula do valor (spreadsheets values update, range "Config!B{R}", valueInputOption "RAW", values: [["${carimbo}"]]), sem renomear a chave. Não achando nenhuma, escreva o par inteiro na primeira linha totalmente vazia (range "Config!A{N}:B{N}", RAW, values: [["${CHAVE_BACKUP_ULTIMO}", "${carimbo}"]]). Não toque em nenhuma outra célula. Leia a célula de volta para confirmar "${carimbo}"; se falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+                  `5. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId}. Confira na Config relida a chave "${CHAVE_BACKUP_ULTIMO}" com valor "${carimbo}".`,
+                ]
+              : [
+                  `4. Backup manual não mexe na Config: não grave data nenhuma e não toque na chave "${CHAVE_BACKUP_ULTIMO}" (ela é só do automático).`,
+                  `5. Dando certo, releia a planilha inteira e chame salvarSnapshot incluindo operacaoId: ${operacaoId}, para a tela confirmar o backup concluído com a planilha intacta.`,
+                ]),
+            ``,
+            instrucoesLeitura(),
+          ].join("\n"),
+        {
+          verificacao: {
+            tipo: "backup-feito",
+            automatico: args.automatico,
+            carimbo,
+          },
+        },
+      );
+      return { operacaoId: resultado.operacaoId, executado: true, motivo: "" };
     },
   }),
 
