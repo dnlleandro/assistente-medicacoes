@@ -136,16 +136,38 @@ function montarSemanais(meds: Medicacao[]): Semanal[] {
   return resultado;
 }
 
+// Dose placeholder do cadastro ("a validar", "a conferir"): é o estado
+// de uma dose ainda não confirmada, não uma dose — não entra colada no
+// nome nem na descrição (o campo Dose da listagem continua mostrando o
+// cadastro como está, para quem cuida completar na edição).
+function doseExibivel(dose: string | undefined): string {
+  const limpa = dose?.trim() ?? "";
+  const normalizada = limpa.toLowerCase();
+  if (
+    normalizada.startsWith("a validar") ||
+    normalizada.startsWith("a conferir") ||
+    normalizada === "validar" ||
+    normalizada === "conferir" ||
+    normalizada === "-" ||
+    normalizada === "—"
+  ) {
+    return "";
+  }
+  return limpa;
+}
+
 function descricaoDose(med: Medicacao): string {
   const partes: string[] = [];
-  if (med.dose) partes.push(med.dose);
+  const dose = doseExibivel(med.dose);
+  if (dose) partes.push(dose);
   if (med.cpPorDose) partes.push(`${med.cpPorDose} cp`);
   return partes.join(" · ");
 }
 
-// Nome com a dose cadastrada (ex.: "Medicamento 150 mg"); sem dose, só o nome.
+// Nome com a dose cadastrada (ex.: "Medicamento 150 mg"); sem dose
+// confirmada no cadastro, só o nome — como ele está no cadastro.
 function nomeComDose(medicamento: string, dose: string | undefined): string {
-  const limpa = dose?.trim() ?? "";
+  const limpa = doseExibivel(dose);
   if (!limpa) return medicamento;
   return `${medicamento} ${/^[\d.,]+$/.test(limpa) ? `${limpa} mg` : limpa}`;
 }
@@ -423,13 +445,23 @@ function avisosDeReceita(
   return { paraResolver, vencendo, destaque };
 }
 
-// Tag de controlado (2.1.0): mesma informação do cadastro (coluna
-// Controlado da aba Medicações), na listagem e no Separar.
+// Tags do cadastro (2.1.0/2.1.1): Controlado e SUS vêm das colunas
+// Controlado e SUS da aba Medicações (sim/não) — a mesma informação do
+// cadastro, na listagem e no Separar.
 function SeloControlado({ med }: { med: Medicacao }) {
   if (med.controlado.trim().toLowerCase() !== "sim") return null;
   return (
     <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
       Controlado
+    </span>
+  );
+}
+
+function SeloTagSus({ med }: { med: Medicacao }) {
+  if (!ehSus(med)) return null;
+  return (
+    <span className="rounded-full bg-[#dcfce7] px-2 py-0.5 text-xs font-bold text-[#166534]">
+      SUS
     </span>
   );
 }
@@ -3192,11 +3224,7 @@ function MedicamentoItem({
           {ativo ? "Ativo" : med.status.trim() || "Inativo"}
         </span>
         <SeloControlado med={med} />
-        {ehSus(med) && (
-          <span className="rounded-full bg-[#dcfce7] px-2 py-0.5 text-xs font-bold text-[#166534]">
-            SUS
-          </span>
-        )}
+        <SeloTagSus med={med} />
         {med.frequencia.trim() && (
           <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
             {rotuloFrequencia(med)}
@@ -3375,7 +3403,8 @@ function MedicamentosCadastrados({
               Para outro nome, desative esta e cadastre uma nova.
             </p>
             <p>
-              A tag <strong>Controlado</strong> vem do cadastro. Quando o
+              As tags <strong>Controlado</strong> e <strong>SUS</strong>{" "}
+              vêm do cadastro. Quando o
               medicamento está nos avisos de{" "}
               <strong>receita por vencer</strong> ou{" "}
               <strong>sem receita vigente</strong> (os mesmos Avisos da
@@ -3659,7 +3688,8 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
               marcação fica guardada por data neste aparelho.
             </p>
             <p>
-              A tag <strong>Controlado</strong> vem do cadastro. Quando o
+              As tags <strong>Controlado</strong> e <strong>SUS</strong>{" "}
+              vêm do cadastro. Quando o
               medicamento está nos avisos de{" "}
               <strong>receita por vencer</strong> ou{" "}
               <strong>sem receita vigente</strong> (os mesmos Avisos da
@@ -3778,6 +3808,7 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                     </span>
                   )}
                   <SeloControlado med={item.med} />
+                  <SeloTagSus med={item.med} />
                 </div>
                 {avisoReceita && (
                   <p className="mt-1.5 text-sm font-bold text-[#a33b3b]">
@@ -7867,7 +7898,8 @@ function Sobre({
             por vez — hoje pré-selecionado, próximos 7 dias — com a lista
             por medicamento, mais horários primeiro, semanais só no dia
             deles e checkbox de separado guardado por data. Nas duas
-            telas, medicamento controlado ganha a tag Controlado, e quem
+            telas, medicamento controlado ganha a tag Controlado,
+            medicamento do SUS ganha a tag SUS, e quem
             está nos avisos de receita por vencer ou sem receita vigente
             (os mesmos Avisos da tela Hoje) fica com o bloco inteiro em
             vermelho fraco e o aviso escrito embaixo do nome.

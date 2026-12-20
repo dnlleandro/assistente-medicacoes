@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.1.0
+# Código-fonte de referência da tela — skill 2.1.1
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -121,11 +121,21 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     reativar e excluir definitivo de inativo continuam na listagem.
     Pré-requisito na planilha: coluna R "Fica com quem toma" criada
     (migração feita uma vez, com backup, fora da tela).
+  - Tags e destaque de receita (2.1.0/2.1.1): o ID incremental é
+    informação interna e não aparece na tela (continua sendo a chave
+    do cadastro). Na listagem Medicações e na tela Separar,
+    medicamento controlado ganha a tag "Controlado" e medicamento do
+    SUS (coluna SUS = sim) ganha a tag "SUS" — as duas vêm do
+    cadastro, mesma fonte das demais informações. Quando o
+    medicamento está nos avisos de receita por vencer ou sem receita
+    vigente (a mesma regra dos Avisos da tela Hoje), o bloco inteiro
+    fica com fundo vermelho fraco e o aviso escrito embaixo do nome,
+    nas duas telas.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `008b6e3b`
+## Código de conferência do fonte: `bda912ee`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

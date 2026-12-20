@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1 — 20/12/2026
+
+- Tag SUS na listagem e no Separar; dose não confirmada não cola no
+  nome. Código: bda912ee.
+
 ## 2.1.0 — 20/12/2026
 
 - ID fora da interface, tag Controlado, bloco vermelho fraco para
