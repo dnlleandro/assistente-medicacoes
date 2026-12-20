@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.0.0
+# Código-fonte de referência da tela — skill 2.1.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -125,7 +125,7 @@ instalações. Não reescrever a tela a partir de especificação em texto.
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `64904788`
+## Código de conferência do fonte: `008b6e3b`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

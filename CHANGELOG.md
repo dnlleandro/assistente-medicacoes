@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0 — 20/12/2026
+
+- ID fora da interface, tag Controlado, bloco vermelho fraco para
+  receita por vencer ou sem receita vigente. Código: 008b6e3b.
+
 ## 2.0.0 — 20/12/2026
 
 - Tela "Separar medicamentos" para quem cuida, toggle "Fica com quem

@@ -296,6 +296,144 @@ function SeloSus({ med }: { med: Medicacao | undefined }) {
   );
 }
 
+// Avisos de receita (regra única, a mesma dos Avisos da tela Hoje):
+// um aviso por medicamento que exige receita (controlado ou SUS; SUS
+// semestral é governado pelo processo, fora daqui), pela receita
+// registrada de vencimento mais distante — sem registro ou vencida
+// vai para "para resolver"; vigente vencendo em até 10 dias vai para
+// "vencendo". Linha placeholder "sem registro" de medicamento que já
+// tem receita registrada não avisa. `destaque` traz, por nome
+// normalizado, o rótulo curto do aviso: é ele que pinta de vermelho
+// fraco o bloco do medicamento na listagem e no Separar (2.1.0) —
+// quem está nos avisos de receita aparece destacado, quem não está,
+// não.
+interface AvisoReceita {
+  chave: string;
+  titulo: string;
+  detalhe: string;
+}
+
+function avisosDeReceita(
+  dados: Snapshot,
+  hoje: Date,
+): {
+  paraResolver: AvisoReceita[];
+  vencendo: AvisoReceita[];
+  destaque: Map<string, string>;
+} {
+  const paraResolver: AvisoReceita[] = [];
+  const vencendo: AvisoReceita[] = [];
+  const destaque = new Map<string, string>();
+  const cadastroPorNome = new Map(
+    dados.medicacoes.map((m) => [m.medicamento.trim().toLowerCase(), m]),
+  );
+  const nomesQueExigemReceita = new Map<string, string>();
+  for (const med of dados.medicacoes) {
+    if (med.status.toLowerCase() !== "ativo") continue;
+    if (med.controlado.trim().toLowerCase() === "sim" || ehSus(med)) {
+      nomesQueExigemReceita.set(
+        med.medicamento.trim().toLowerCase(),
+        med.medicamento,
+      );
+    }
+  }
+  for (const r of dados.receitas) {
+    if (r.status.toLowerCase() === "encerrada") continue;
+    const chaveNome = r.medicamento.trim().toLowerCase();
+    if (!nomesQueExigemReceita.has(chaveNome)) {
+      nomesQueExigemReceita.set(chaveNome, r.medicamento);
+    }
+  }
+  for (const [chaveNome, nome] of nomesQueExigemReceita) {
+    const med = cadastroPorNome.get(chaveNome);
+    if (med && med.status.toLowerCase() !== "ativo") continue;
+    const sus = ehSus(med);
+    if (sus && receitaSusTipo(med) === "semestral") continue;
+    const registradas = dados.receitas
+      .filter(
+        (r) =>
+          r.medicamento.trim().toLowerCase() === chaveNome &&
+          r.status.toLowerCase() !== "encerrada" &&
+          receitaRegistrada(r),
+      )
+      .map((r) => ({ receita: r, vence: parseDataBR(r.venceEm) }))
+      .filter(
+        (x): x is { receita: Receita; vence: Date } => x.vence !== null,
+      )
+      .sort((a, b) => b.vence.getTime() - a.vence.getTime());
+    const maisDistante = registradas[0];
+    if (!maisDistante) {
+      paraResolver.push({
+        chave: `sem-registro-${nome}`,
+        titulo: `${nome}${sus ? " · 🏥 SUS · receita mensal" : ""}`,
+        detalhe: sus ? "sem receita do mês" : "sem registro",
+      });
+      destaque.set(
+        chaveNome,
+        sus ? "⚠️ Sem receita do mês" : "⚠️ Sem receita vigente",
+      );
+      continue;
+    }
+    const dias = diasEntre(hoje, maisDistante.vence);
+    if (dias > 10) continue;
+    const r = maisDistante.receita;
+    const titulo = [
+      nome,
+      r.medico,
+      r.segundaVia.trim().toLowerCase() === "sim" ? "2ª via" : "",
+      sus
+        ? "🏥 SUS · receita mensal"
+        : tipoDaReceita(r) === "impressa"
+          ? "🖨️ impressa (levar na compra)"
+          : "📱 digital",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (dias < 0) {
+      paraResolver.push({
+        chave: `vencida-${nome}`,
+        titulo,
+        detalhe: sus
+          ? "levar a receita do mês"
+          : `vencida há ${-dias} ${-dias === 1 ? "dia" : "dias"}`,
+      });
+      destaque.set(
+        chaveNome,
+        sus
+          ? "⚠️ Levar a receita do mês"
+          : `⚠️ Receita vencida há ${-dias} ${-dias === 1 ? "dia" : "dias"}`,
+      );
+    } else {
+      vencendo.push({
+        chave: `vencendo-${nome}`,
+        titulo,
+        detalhe:
+          dias === 0
+            ? "vence hoje"
+            : `vence em ${dias} ${dias === 1 ? "dia" : "dias"}`,
+      });
+      destaque.set(
+        chaveNome,
+        dias === 0
+          ? "⚠️ Receita vence hoje"
+          : `⚠️ Receita vence em ${dias} ${dias === 1 ? "dia" : "dias"}`,
+      );
+    }
+  }
+  return { paraResolver, vencendo, destaque };
+}
+
+// Tag de controlado (2.1.0): mesma informação do cadastro (coluna
+// Controlado da aba Medicações), na listagem e no Separar.
+function SeloControlado({ med }: { med: Medicacao }) {
+  if (med.controlado.trim().toLowerCase() !== "sim") return null;
+  return (
+    <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
+      Controlado
+    </span>
+  );
+}
+
 const VERSICULOS: { texto: string; referencia: string }[] = [
   { texto: "Não temas, porque eu sou contigo; não te assombres, porque eu sou o teu Deus; eu te fortaleço, e te ajudo, e te sustento com a destra da minha justiça.", referencia: "Isaías 41:10" },
   { texto: "Deus é o nosso refúgio e fortaleza, socorro bem presente na angústia.", referencia: "Salmos 46:1" },
@@ -1081,12 +1219,7 @@ function Hoje({
     titulo: string;
     detalhe: string;
   }
-  const receitasParaResolver: AvisoItem[] = [];
-  const receitasVencendo: AvisoItem[] = [];
   const processoSus: AvisoItem[] = [];
-  const cadastroPorNome = new Map(
-    dados.medicacoes.map((m) => [m.medicamento.trim().toLowerCase(), m]),
-  );
   const mesAtual = new Date(agora.data.getFullYear(), agora.data.getMonth(), 1);
 
   // Processo SUS (semestral): só a partir do mês do vencimento do
@@ -1114,90 +1247,11 @@ function Hoje({
     }
   }
 
-  // Receitas, um aviso por medicamento, pela receita registrada de
-  // vencimento mais distante: sem registro ou vencida vai para
-  // "Receitas para resolver"; vigente vencendo em até 10 dias (e de
-  // novo em até 5) vai para "Receita vencendo". Linha placeholder "sem
-  // registro" de medicamento que já tem receita registrada (ex.:
-  // outra vigente) não avisa. SUS semestral é governado pelo processo
-  // (acima); SUS mensal precisa de receita todo mês.
-  const nomesQueExigemReceita = new Map<string, string>();
-  for (const med of dados.medicacoes) {
-    if (med.status.toLowerCase() !== "ativo") continue;
-    if (med.controlado.trim().toLowerCase() === "sim" || ehSus(med)) {
-      nomesQueExigemReceita.set(
-        med.medicamento.trim().toLowerCase(),
-        med.medicamento,
-      );
-    }
-  }
-  for (const r of dados.receitas) {
-    if (r.status.toLowerCase() === "encerrada") continue;
-    const chaveNome = r.medicamento.trim().toLowerCase();
-    if (!nomesQueExigemReceita.has(chaveNome)) {
-      nomesQueExigemReceita.set(chaveNome, r.medicamento);
-    }
-  }
-  for (const [chaveNome, nome] of nomesQueExigemReceita) {
-    const med = cadastroPorNome.get(chaveNome);
-    if (med && med.status.toLowerCase() !== "ativo") continue;
-    const sus = ehSus(med);
-    if (sus && receitaSusTipo(med) === "semestral") continue;
-    const registradas = dados.receitas
-      .filter(
-        (r) =>
-          r.medicamento.trim().toLowerCase() === chaveNome &&
-          r.status.toLowerCase() !== "encerrada" &&
-          receitaRegistrada(r),
-      )
-      .map((r) => ({ receita: r, vence: parseDataBR(r.venceEm) }))
-      .filter(
-        (x): x is { receita: Receita; vence: Date } => x.vence !== null,
-      )
-      .sort((a, b) => b.vence.getTime() - a.vence.getTime());
-    const maisDistante = registradas[0];
-    if (!maisDistante) {
-      receitasParaResolver.push({
-        chave: `sem-registro-${nome}`,
-        titulo: `${nome}${sus ? " · 🏥 SUS · receita mensal" : ""}`,
-        detalhe: sus ? "sem receita do mês" : "sem registro",
-      });
-      continue;
-    }
-    const dias = diasEntre(agora.data, maisDistante.vence);
-    if (dias > 10) continue;
-    const r = maisDistante.receita;
-    const titulo = [
-      nome,
-      r.medico,
-      r.segundaVia.trim().toLowerCase() === "sim" ? "2ª via" : "",
-      sus
-        ? "🏥 SUS · receita mensal"
-        : tipoDaReceita(r) === "impressa"
-          ? "🖨️ impressa (levar na compra)"
-          : "📱 digital",
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    if (dias < 0) {
-      receitasParaResolver.push({
-        chave: `vencida-${nome}`,
-        titulo,
-        detalhe: sus
-          ? "levar a receita do mês"
-          : `vencida há ${-dias} ${-dias === 1 ? "dia" : "dias"}`,
-      });
-    } else {
-      receitasVencendo.push({
-        chave: `vencendo-${nome}`,
-        titulo,
-        detalhe:
-          dias === 0
-            ? "vence hoje"
-            : `vence em ${dias} ${dias === 1 ? "dia" : "dias"}`,
-      });
-    }
-  }
+  // Receitas: regra única em avisosDeReceita (a mesma que destaca o
+  // bloco do medicamento na listagem e no Separar).
+  const avisosReceita = avisosDeReceita(dados, agora.data);
+  const receitasParaResolver: AvisoItem[] = avisosReceita.paraResolver;
+  const receitasVencendo: AvisoItem[] = avisosReceita.vencendo;
 
   // Estoque: saldo para até 14 dias (marcos 14/3/0). Item "a conferir"
   // (frasco, "a conferir") não entra em Avisos — só no Estoque, com o selo.
@@ -2310,7 +2364,8 @@ function derivarHorarios(med: Medicacao): HorariosDerivados {
 // servidor confere de novo). Na edição o nome vem DESATIVADO (1.9.0):
 // Estoque, Receitas e histórico referenciam a medicação pelo nome, e
 // a linha é localizada pelo ID incremental (coluna Q da planilha,
-// visível na listagem) — cadastro novo ganha sempre um ID novo, nunca
+// informação interna que não aparece na tela) — cadastro novo ganha
+// sempre um ID novo, nunca
 // o de um excluído. Na edição, cp por dose em branco mantém
 // cp/consumo/total da linha (medicação sem comprimido, ex.: gotas),
 // e Status, observação e processo SUS não são tocados. Quem toma não
@@ -2560,8 +2615,8 @@ function FormularioMedicacao({
       setErro("");
       setSucesso(
         medExistente
-          ? `Salvando as alterações de ${nome.trim()} (ID ${medExistente.id.trim()}) na planilha (${r.horarios}) e relendo para confirmar… pode levar um minuto.`
-          : `Gravando ${nome.trim()} na planilha com ID ${"id" in r ? r.id : "novo"} (${r.horarios}) e relendo para confirmar… pode levar um minuto.`,
+          ? `Salvando as alterações de ${nome.trim()} na planilha (${r.horarios}) e relendo para confirmar… pode levar um minuto.`
+          : `Gravando ${nome.trim()} na planilha (${r.horarios}) e relendo para confirmar… pode levar um minuto.`,
       );
       acompanharOperacao();
     },
@@ -2618,7 +2673,7 @@ function FormularioMedicacao({
     }
     if (medExistente && numeroPt(medExistente.id) === null) {
       return setErro(
-        "O ID desta medicação ainda não foi lido da planilha — toque em Atualizar e tente de novo. Nada foi gravado.",
+        "Este cadastro ainda não foi lido por completo da planilha — toque em Atualizar e tente de novo. Nada foi gravado.",
       );
     }
     setErro("");
@@ -2702,12 +2757,6 @@ function FormularioMedicacao({
         <div className="flex items-center justify-between gap-3">
           <h4 className="text-base font-bold">
             ✏️ Editar {medExistente.medicamento}
-            {medExistente.id.trim() && (
-              <span className="text-[var(--dim)]">
-                {" "}
-                · ID {medExistente.id.trim()}
-              </span>
-            )}
           </h4>
           <button
             type="button"
@@ -2763,10 +2812,8 @@ function FormularioMedicacao({
                 className="mt-1.5 text-sm text-[var(--dim)]"
               >
                 🔒 O nome não muda na edição: estoque, receitas e
-                histórico referenciam a medicação pelo nome. A chave do
-                cadastro é o ID {medExistente.id.trim() || "—"}. Para
-                outro nome, desative esta e cadastre uma nova — ela
-                ganha um ID novo.
+                histórico referenciam a medicação pelo nome. Para outro
+                nome, desative esta e cadastre uma nova.
               </p>
             )}
             {duplicado && (
@@ -3026,12 +3073,17 @@ function MedicamentoItem({
   operacoes,
   acompanharOperacao,
   onMensagem,
+  avisoReceita,
 }: {
   med: Medicacao;
   dados: Snapshot;
   operacoes: Dados["operacoes"];
   acompanharOperacao: () => void;
   onMensagem: (mensagem: string) => void;
+  // Rótulo do aviso de receita (avisosDeReceita), quando o medicamento
+  // está nos avisos de receita por vencer ou sem receita vigente:
+  // o bloco inteiro fica com fundo vermelho fraco e o rótulo visível.
+  avisoReceita?: string;
 }) {
   const queryClient = useQueryClient();
   const [editando, setEditando] = useState(false);
@@ -3042,7 +3094,6 @@ function MedicamentoItem({
 
   const derivado = derivarHorarios(med);
   const ativo = med.status.trim().toLowerCase() === "ativo";
-  const controlado = med.controlado.trim().toLowerCase() === "sim";
   const salvando =
     operacaoId !== null &&
     operacoes.some((op) => op.id === operacaoId && op.status === "pendente");
@@ -3077,7 +3128,7 @@ function MedicamentoItem({
       const id = numeroPt(med.id);
       if (id === null) {
         throw new Error(
-          "O ID desta medicação ainda não foi lido da planilha — toque em Atualizar e tente de novo. Nada foi gravado.",
+          "Este cadastro ainda não foi lido por completo da planilha — toque em Atualizar e tente de novo. Nada foi gravado.",
         );
       }
       return tipo === "excluir"
@@ -3118,19 +3169,19 @@ function MedicamentoItem({
 
   return (
     <article
-      aria-label={med.medicamento}
-      className={`rounded-[var(--radius)] bg-white p-5 ${ativo ? "" : "opacity-90"}`}
+      aria-label={
+        avisoReceita
+          ? `${med.medicamento}, ${avisoReceita.replace("⚠️ ", "").toLowerCase()}`
+          : med.medicamento
+      }
+      className={`rounded-[var(--radius)] p-5 ${
+        avisoReceita
+          ? "bg-[#fde8e8] ring-1 ring-[#f0b4b4]"
+          : "bg-white"
+      } ${ativo ? "" : "opacity-90"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-base font-extrabold">{med.medicamento}</h3>
-        {med.id.trim() && (
-          <span
-            className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-xs font-bold text-[var(--on-accent)]"
-            aria-label={`ID ${med.id.trim()}`}
-          >
-            ID {med.id.trim()}
-          </span>
-        )}
         <span
           className={`rounded-full px-2 py-0.5 text-xs font-bold ${
             ativo
@@ -3140,11 +3191,7 @@ function MedicamentoItem({
         >
           {ativo ? "Ativo" : med.status.trim() || "Inativo"}
         </span>
-        {controlado && (
-          <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
-            Controlado
-          </span>
-        )}
+        <SeloControlado med={med} />
         {ehSus(med) && (
           <span className="rounded-full bg-[#dcfce7] px-2 py-0.5 text-xs font-bold text-[#166534]">
             SUS
@@ -3161,6 +3208,11 @@ function MedicamentoItem({
           </span>
         )}
       </div>
+      {avisoReceita && (
+        <p className="mt-2 text-sm font-bold text-[#a33b3b]">
+          {avisoReceita}
+        </p>
+      )}
       <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
         {campo("Dose", med.dose.trim())}
         {campo("Cp por dose", med.cpPorDose.trim())}
@@ -3222,11 +3274,9 @@ function MedicamentoItem({
       {confirmacao === "excluir" && (
         <div className="mt-3 rounded-xl bg-[#fde8e8] p-4" role="alert">
           <p className="text-sm">
-            Excluir definitivamente <strong>{med.medicamento}</strong>
-            {med.id.trim() ? ` (ID ${med.id.trim()})` : ""}? Apaga a linha
-            do cadastro na planilha e não dá para desfazer pela tela. O ID{" "}
-            {med.id.trim()} nunca é reutilizado: um cadastro novo ganha
-            sempre um ID novo. Histórico e estoque não são apagados.
+            Excluir definitivamente <strong>{med.medicamento}</strong>?
+            Apaga a linha do cadastro na planilha e não dá para desfazer
+            pela tela. Histórico e estoque não são apagados.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
@@ -3294,6 +3344,10 @@ function MedicamentosCadastrados({
   );
   const [inativosExpandidos, setInativosExpandidos] = useState(false);
   const [mensagem, setMensagem] = useState("");
+  // Destaque de receita: mesma regra dos Avisos da tela Hoje — quem
+  // está em receita por vencer ou sem receita vigente fica com o
+  // bloco em vermelho fraco aqui e no Separar.
+  const destaqueReceita = avisosDeReceita(dados, agoraSP().data).destaque;
   return (
     <div className="space-y-4">
       <section
@@ -3316,13 +3370,18 @@ function MedicamentosCadastrados({
               medicamento semanal mostra o dia da semana.
             </p>
             <p>
-              Cada medicamento tem um <strong>ID</strong> próprio (selo ao
-              lado do nome), que é a chave do cadastro: editar, desativar,
-              reativar e excluir localizam a linha pelo ID. Cadastro novo
-              ganha sempre um ID novo — o ID de um medicamento excluído
-              nunca é reutilizado. Na edição, o{" "}
-              <strong>nome fica desativado</strong>: estoque, receitas e
-              histórico referenciam a medicação pelo nome.
+              Na edição, o <strong>nome fica desativado</strong>: estoque,
+              receitas e histórico referenciam a medicação pelo nome.
+              Para outro nome, desative esta e cadastre uma nova.
+            </p>
+            <p>
+              A tag <strong>Controlado</strong> vem do cadastro. Quando o
+              medicamento está nos avisos de{" "}
+              <strong>receita por vencer</strong> ou{" "}
+              <strong>sem receita vigente</strong> (os mesmos Avisos da
+              tela Hoje), o bloco inteiro fica com fundo{" "}
+              <strong>vermelho fraco</strong> e o aviso escrito embaixo
+              do nome — aqui e na tela Separar medicamentos.
             </p>
             <p>
               <strong>Desativar</strong> é o interruptor “Medicamento
@@ -3373,6 +3432,9 @@ function MedicamentosCadastrados({
           operacoes={operacoes}
           acompanharOperacao={acompanharOperacao}
           onMensagem={setMensagem}
+          avisoReceita={destaqueReceita.get(
+            med.medicamento.trim().toLowerCase(),
+          )}
         />
       ))}
 
@@ -3412,6 +3474,9 @@ function MedicamentosCadastrados({
                 operacoes={operacoes}
                 acompanharOperacao={acompanharOperacao}
                 onMensagem={setMensagem}
+                avisoReceita={destaqueReceita.get(
+                  med.medicamento.trim().toLowerCase(),
+                )}
               />
             ))}
         </section>
@@ -3550,6 +3615,8 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
   const totalSeparados = itens.filter((i) =>
     separados.includes(i.chave),
   ).length;
+  // Destaque de receita: mesma regra dos Avisos da tela Hoje.
+  const destaqueReceita = avisosDeReceita(dados, agora.data).destaque;
 
   const rotuloDia = (desloc: number, data: Date) => {
     const semana = new Intl.DateTimeFormat("pt-BR", { weekday: "short" })
@@ -3590,6 +3657,15 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
               O checkbox ao lado marca o medicamento como separado
               naquele dia: ele fica riscado, sem sumir da lista, e a
               marcação fica guardada por data neste aparelho.
+            </p>
+            <p>
+              A tag <strong>Controlado</strong> vem do cadastro. Quando o
+              medicamento está nos avisos de{" "}
+              <strong>receita por vencer</strong> ou{" "}
+              <strong>sem receita vigente</strong> (os mesmos Avisos da
+              tela Hoje), o bloco inteiro fica com fundo{" "}
+              <strong>vermelho fraco</strong> e o aviso escrito embaixo
+              do nome.
             </p>
           </BotaoInfo>
         </div>
@@ -3660,11 +3736,22 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
         const separado = separados.includes(item.chave);
         const cp = numeroPt(item.med.cpPorDose);
         const totalCp = cp !== null ? cp * item.horarios.length : null;
+        const avisoReceita = destaqueReceita.get(
+          item.med.medicamento.trim().toLowerCase(),
+        );
         return (
           <article
             key={item.chave}
-            aria-label={item.med.medicamento}
-            className="rounded-[var(--radius)] bg-white p-5"
+            aria-label={
+              avisoReceita
+                ? `${item.med.medicamento}, ${avisoReceita.replace("⚠️ ", "").toLowerCase()}`
+                : item.med.medicamento
+            }
+            className={`rounded-[var(--radius)] p-5 ${
+              avisoReceita
+                ? "bg-[#fde8e8] ring-1 ring-[#f0b4b4]"
+                : "bg-white"
+            }`}
           >
             <div className="flex items-start gap-3">
               <input
@@ -3690,7 +3777,13 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                       Semanal
                     </span>
                   )}
+                  <SeloControlado med={item.med} />
                 </div>
+                {avisoReceita && (
+                  <p className="mt-1.5 text-sm font-bold text-[#a33b3b]">
+                    {avisoReceita}
+                  </p>
+                )}
                 <p
                   className={`mt-1 text-lg font-extrabold tracking-wide ${
                     separado
@@ -7773,7 +7866,11 @@ function Sobre({
             de quem cuida), onde quem cuida separa as caixinhas de um dia
             por vez — hoje pré-selecionado, próximos 7 dias — com a lista
             por medicamento, mais horários primeiro, semanais só no dia
-            deles e checkbox de separado guardado por data.
+            deles e checkbox de separado guardado por data. Nas duas
+            telas, medicamento controlado ganha a tag Controlado, e quem
+            está nos avisos de receita por vencer ou sem receita vigente
+            (os mesmos Avisos da tela Hoje) fica com o bloco inteiro em
+            vermelho fraco e o aviso escrito embaixo do nome.
           </p>
           <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e
