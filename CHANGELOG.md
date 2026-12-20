@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0 — 20/12/2026
+
+- Separar vários dias de uma vez, checkbox por dia em cada
+  medicamento, semanal destacado só no dia dele. Código: 526d069a.
+
 ## 2.1.2 — 20/12/2026
 
 - Paleta única de tags em todas as telas, cor própria por tag.

@@ -3554,18 +3554,24 @@ function MedicamentosCadastrados({
   );
 }
 
-// ---- Separar medicamentos (2.0.0, só quem cuida) ----
+// ---- Separar medicamentos (2.0.0, só quem cuida; vários dias na 2.2.0) ----
 // Quem cuida separa os medicamentos nas caixinhas de cada horário,
 // pegando um medicamento por vez e distribuindo nos horários dele —
 // por isso a lista é por medicamento, ordenada por mais horários
-// primeiro e, no empate, pelo horário mais cedo primeiro. Um dia por
-// vez (hoje pré-selecionado, próximos 7 dias para separar adiantado):
-// diários entram todo dia; semanais só aparecem no dia da semana
-// deles, com a tag "Semanal". Medicamento que fica com quem toma
-// (interruptor no cadastro, coluna R) NÃO entra nesta tela. O
-// checkbox ao lado marca o medicamento como separado naquele dia —
-// ele não some da lista, fica riscado — e as marcações ficam
-// guardadas por data neste aparelho.
+// primeiro e, no empate, pelo horário mais cedo primeiro. Vários
+// dias podem ser selecionados de uma vez, sem limite (hoje já vem
+// selecionado; "Mostrar mais dias" estende a janela): pega-se o
+// medicamento uma vez e já se distribui nas caixinhas de todos os
+// dias escolhidos. Diários entram em todos os dias selecionados;
+// semanais só entram quando o dia da semana deles está selecionado,
+// com a tag "Semanal" e o bloco destacado em azul-céu (a cor da tag).
+// Medicamento que fica com quem toma (interruptor no cadastro,
+// coluna R) NÃO entra nesta tela. À direita de cada bloco, um
+// checkbox por dia selecionado em que o medicamento entra — no
+// semanal, só o checkbox do dia dele. Marcar todos os dias risca o
+// medicamento, sem sumir da lista; as marcações ficam guardadas por
+// data + medicamento neste aparelho, e o progresso conta as
+// marcações possíveis (medicamento × dia).
 const SEPARADOS_PREFIXO = "medicacoes-separados-";
 
 function lerSeparados(dataISO: string): string[] {
@@ -3600,45 +3606,74 @@ function guardarSeparados(dataISO: string, chaves: string[]) {
   }
 }
 
+interface DiaSeparar {
+  deslocamento: number;
+  data: Date;
+  iso: string;
+}
+
 interface ItemSeparar {
   med: Medicacao;
   chave: string;
   horarios: string[];
   primeiroMinutos: number;
   semanal: boolean;
+  // Dia da semana do semanal (0 = domingo); null no diário.
+  diaSemana: number | null;
+  // Dias selecionados em que o medicamento entra: todos no diário,
+  // só o dia dele no semanal. É um checkbox para cada um destes.
+  dias: DiaSeparar[];
 }
 
 function SepararMedicamentos({ dados }: { dados: Snapshot }) {
   const agora = agoraSP();
-  const [deslocamento, setDeslocamento] = useState(0);
-  const dias = useMemo(
+  // Janela de dias mostrada; "Mostrar mais dias" estende sem limite.
+  const [quantidadeDias, setQuantidadeDias] = useState(7);
+  const dias = useMemo<DiaSeparar[]>(
     () =>
-      Array.from({ length: 7 }, (_, i) => {
+      Array.from({ length: quantidadeDias }, (_, i) => {
         const data = somarDias(agora.data, i);
         return { deslocamento: i, data, iso: paraISO(data) };
       }),
     // A base é o dia de hoje na abertura da tela.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [quantidadeDias],
   );
-  const diaSelecionado = dias[deslocamento] ?? dias[0];
-  const dataISO = diaSelecionado?.iso ?? paraISO(agora.data);
-  const diaSemanaSelecionado = diaSelecionado?.data.getDay() ?? agora.diaSemana;
+  // Vários dias de uma vez, sem limite; hoje já vem selecionado.
+  const [selecionados, setSelecionados] = useState<number[]>([0]);
+  const alternarDia = (deslocamento: number) =>
+    setSelecionados((atual) =>
+      atual.includes(deslocamento)
+        ? atual.filter((d) => d !== deslocamento)
+        : [...atual, deslocamento].sort((a, b) => a - b),
+    );
+  const diasSelecionados = useMemo(
+    () => dias.filter((d) => selecionados.includes(d.deslocamento)),
+    [dias, selecionados],
+  );
 
   const itens = useMemo<ItemSeparar[]>(() => {
     const lista: ItemSeparar[] = [];
+    if (diasSelecionados.length === 0) return lista;
     for (const med of dados.medicacoes) {
       if (med.status.trim().toLowerCase() !== "ativo") continue;
       // Fica com quem toma: fora da separação das caixinhas.
       if (ficaComQuemToma(med)) continue;
       const semanal = med.frequencia.trim().toLowerCase().startsWith("sem");
+      let diaSemana: number | null = null;
+      let diasDoItem = diasSelecionados;
       if (semanal) {
         const texto = med.horarios.toLowerCase();
         const dia = DIAS_SEMANA.findIndex(
           (d) => texto.includes(d) || texto.includes(d.replace("ç", "c")),
         );
-        // Semanal só aparece no dia da semana dele.
-        if (dia !== diaSemanaSelecionado) continue;
+        // Semanal só entra quando o dia da semana dele está
+        // selecionado — e só com o checkbox desse dia.
+        diasDoItem = diasSelecionados.filter(
+          (d) => d.data.getDay() === dia,
+        );
+        if (dia < 0 || diasDoItem.length === 0) continue;
+        diaSemana = dia;
       } else if (!med.frequencia.trim().toLowerCase().startsWith("di")) {
         continue;
       }
@@ -3658,6 +3693,8 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
         horarios: unicos.map((h) => h.rotulo),
         primeiroMinutos: unicos[0]?.minutos ?? 0,
         semanal,
+        diaSemana,
+        dias: diasDoItem,
       });
     }
     // Mais horários primeiro; no empate, horário mais cedo primeiro
@@ -3668,22 +3705,30 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
         a.primeiroMinutos - b.primeiroMinutos ||
         a.med.medicamento.localeCompare(b.med.medicamento, "pt-BR"),
     );
-  }, [dados, diaSemanaSelecionado]);
+  }, [dados, diasSelecionados]);
 
   const [separadosPorData, setSeparadosPorData] = useState<
     Record<string, string[]>
   >({});
-  const separados = separadosPorData[dataISO] ?? lerSeparados(dataISO);
-  const alternarSeparado = (chave: string) => {
-    const novos = separados.includes(chave)
-      ? separados.filter((c) => c !== chave)
-      : [...separados, chave];
+  const estaSeparado = (dataISO: string, chave: string) =>
+    (separadosPorData[dataISO] ?? lerSeparados(dataISO)).includes(chave);
+  const alternarSeparado = (dataISO: string, chave: string) => {
+    const atuais = separadosPorData[dataISO] ?? lerSeparados(dataISO);
+    const novos = atuais.includes(chave)
+      ? atuais.filter((c) => c !== chave)
+      : [...atuais, chave];
     guardarSeparados(dataISO, novos);
     setSeparadosPorData((atual) => ({ ...atual, [dataISO]: novos }));
   };
-  const totalSeparados = itens.filter((i) =>
-    separados.includes(i.chave),
-  ).length;
+  // Progresso pelas marcações possíveis: medicamento × dia em que ele
+  // entra (diário conta em cada dia selecionado; semanal, só no dele).
+  const totalPossivel = itens.reduce((soma, i) => soma + i.dias.length, 0);
+  const totalFeito = itens.reduce(
+    (soma, i) =>
+      soma + i.dias.filter((d) => estaSeparado(d.iso, i.chave)).length,
+    0,
+  );
+  const semanais = itens.filter((i) => i.semanal);
   // Destaque de receita: mesma regra dos Avisos da tela Hoje.
   const destaqueReceita = avisosDeReceita(dados, agora.data).destaque;
 
@@ -3699,6 +3744,21 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
     if (desloc === 1) return { cima: "Amanhã", baixo: `${semana} ${diaMes}` };
     return { cima: semana, baixo: diaMes };
   };
+  // Rótulo curto do checkbox de cada dia, à direita do bloco.
+  const rotuloCheckbox = (dia: DiaSeparar) => {
+    const semana = new Intl.DateTimeFormat("pt-BR", { weekday: "short" })
+      .format(dia.data)
+      .replace(".", "");
+    const diaMes = new Intl.DateTimeFormat("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+    }).format(dia.data);
+    if (dia.deslocamento === 0) return { cima: "Hoje", baixo: diaMes };
+    if (dia.deslocamento === 1) return { cima: "Amanhã", baixo: diaMes };
+    return { cima: semana, baixo: diaMes };
+  };
+  const nomeDiaLongo = (dia: DiaSeparar) =>
+    `${dia.deslocamento === 0 ? "hoje" : dia.deslocamento === 1 ? "amanhã" : DIAS_SEMANA[dia.data.getDay()]}, ${new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "long" }).format(dia.data)}`;
 
   return (
     <div className="space-y-4">
@@ -3710,22 +3770,30 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
           <h2 className="text-lg font-bold">🧺 Separar medicamentos</h2>
           <BotaoInfo titulo="Separar medicamentos">
             <p>
-              Um dia por vez: toque no dia que você vai separar (hoje já
-              vem selecionado; dá para separar até 7 dias adiantado). A
-              lista é por medicamento — <strong>mais horários primeiro</strong>,
-              e no empate o horário mais cedo primeiro — para pegar um
-              medicamento e já distribuir nas caixinhas de cada horário.
+              Selecione <strong>quantos dias quiser</strong> de uma vez
+              (hoje já vem selecionado; “Mostrar mais dias” estende a
+              janela sem limite). A lista é por medicamento —{" "}
+              <strong>mais horários primeiro</strong>, e no empate o
+              horário mais cedo primeiro — para pegar um medicamento uma
+              vez só e já distribuir nas caixinhas de todos os dias
+              escolhidos, guardando a cartela depois.
             </p>
             <p>
-              Medicamento <strong>semanal</strong> só aparece no dia da
-              semana dele, com a tag Semanal. Medicamento marcado como{" "}
+              À direita de cada medicamento aparece{" "}
+              <strong>um checkbox por dia selecionado</strong>: marque o
+              dia conforme for colocando nas caixinhas. Medicamento{" "}
+              <strong>semanal</strong> só aparece quando o dia da semana
+              dele está selecionado, com a tag Semanal, o{" "}
+              <strong>bloco destacado em azul-céu</strong> e só o
+              checkbox do dia dele. Medicamento marcado como{" "}
               <strong>“Fica com quem toma”</strong> no cadastro não entra
               nesta tela.
             </p>
             <p>
-              O checkbox ao lado marca o medicamento como separado
-              naquele dia: ele fica riscado, sem sumir da lista, e a
-              marcação fica guardada por data neste aparelho.
+              Marcar todos os dias risca o medicamento, sem sumir da
+              lista. As marcações ficam guardadas por data neste
+              aparelho, e o progresso conta as marcações possíveis
+              (medicamento × dia).
             </p>
             <p>
               As tags <strong>Controlado</strong> e <strong>SUS</strong>{" "}
@@ -3741,21 +3809,25 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
           </BotaoInfo>
         </div>
 
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          Toque nos dias para selecionar vários de uma vez — hoje já vem
+          selecionado.
+        </p>
         <div
-          className="mt-4 grid grid-cols-7 gap-1.5"
+          className="mt-3 grid grid-cols-7 gap-1.5"
           role="group"
-          aria-label="Dia para separar"
+          aria-label="Dias para separar"
         >
-          {dias.map(({ deslocamento: desloc, data, iso }) => {
-            const rotulo = rotuloDia(desloc, data);
-            const selecionado = desloc === deslocamento;
+          {dias.map((dia) => {
+            const rotulo = rotuloDia(dia.deslocamento, dia.data);
+            const selecionado = selecionados.includes(dia.deslocamento);
             return (
               <button
-                key={iso}
+                key={dia.iso}
                 type="button"
                 aria-pressed={selecionado}
-                aria-label={`Separar ${desloc === 0 ? "hoje" : desloc === 1 ? "amanhã" : DIAS_SEMANA[data.getDay()]}, ${new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "long" }).format(data)}`}
-                onClick={() => setDeslocamento(desloc)}
+                aria-label={`${selecionado ? "Remover" : "Selecionar"} ${nomeDiaLongo(dia)} para separar`}
+                onClick={() => alternarDia(dia.deslocamento)}
                 className={`flex min-h-14 flex-col items-center justify-center rounded-xl px-1 py-2 leading-tight ${
                   selecionado
                     ? "bg-[var(--accent)] text-[var(--on-accent)] ring-2 ring-[var(--accent-strong)]"
@@ -3776,69 +3848,109 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
             );
           })}
         </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setQuantidadeDias((n) => n + 7)}
+            className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold text-[var(--accent-strong)]"
+          >
+            + Mostrar mais dias
+          </button>
+          {!(selecionados.length === 1 && selecionados[0] === 0) && (
+            <button
+              type="button"
+              onClick={() => setSelecionados([0])}
+              className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold text-[var(--dim)]"
+            >
+              Voltar para só hoje
+            </button>
+          )}
+        </div>
 
         <p className="mt-3 text-sm font-semibold" aria-live="polite">
-          {itens.length === 0
-            ? "Nenhum medicamento para separar neste dia."
-            : `${totalSeparados} de ${itens.length} separados${
-                totalSeparados === itens.length ? " — dia completo ✅" : ""
-              }`}
+          {diasSelecionados.length === 0
+            ? "Nenhum dia selecionado — toque em um dia para separar."
+            : itens.length === 0
+              ? "Nenhum medicamento para separar nos dias selecionados."
+              : `${diasSelecionados.length} dia${diasSelecionados.length === 1 ? "" : "s"} selecionado${diasSelecionados.length === 1 ? "" : "s"} · ${totalFeito} de ${totalPossivel} marcações separadas${
+                  totalFeito === totalPossivel ? " — tudo separado ✅" : ""
+                }`}
         </p>
-        {itens.length > 0 && (
+        {totalPossivel > 0 && (
           <div
             className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--bg)]"
             role="progressbar"
-            aria-label="Progresso da separação do dia"
+            aria-label="Progresso da separação dos dias selecionados"
             aria-valuemin={0}
-            aria-valuemax={itens.length}
-            aria-valuenow={totalSeparados}
+            aria-valuemax={totalPossivel}
+            aria-valuenow={totalFeito}
           >
             <div
               className="h-full rounded-full bg-[var(--accent-strong)] transition-all"
               style={{
-                width: `${Math.round((totalSeparados / itens.length) * 100)}%`,
+                width: `${Math.round((totalFeito / totalPossivel) * 100)}%`,
               }}
             />
           </div>
         )}
       </section>
 
+      {semanais.length > 0 && (
+        <p
+          className="rounded-[var(--radius)] bg-[#e0f2fe] p-4 text-sm font-bold text-[#075985] ring-1 ring-[#7dd3fc]"
+          aria-live="polite"
+        >
+          📅{" "}
+          {semanais.length === 1
+            ? "Medicamento semanal nos dias selecionados: "
+            : "Medicamentos semanais nos dias selecionados: "}
+          {semanais
+            .map(
+              (i) =>
+                `${i.med.medicamento} (${i.diaSemana !== null ? DIAS_SEMANA[i.diaSemana] : ""} ${i.dias.map((d) => rotuloCheckbox(d).baixo).join(", ")})`,
+            )
+            .join(" · ")}
+        </p>
+      )}
+
       {itens.map((item) => {
-        const separado = separados.includes(item.chave);
+        const feitos = item.dias.filter((d) =>
+          estaSeparado(d.iso, item.chave),
+        ).length;
+        const completo = feitos === item.dias.length && item.dias.length > 0;
         const cp = numeroPt(item.med.cpPorDose);
-        const totalCp = cp !== null ? cp * item.horarios.length : null;
+        const totalCpDia = cp !== null ? cp * item.horarios.length : null;
         const avisoReceita = destaqueReceita.get(
           item.med.medicamento.trim().toLowerCase(),
         );
         return (
           <article
             key={item.chave}
-            aria-label={
+            aria-label={[
+              item.med.medicamento,
+              item.semanal && item.diaSemana !== null
+                ? `semanal, só ${DIAS_SEMANA[item.diaSemana]}`
+                : null,
               avisoReceita
-                ? `${item.med.medicamento}, ${avisoReceita.replace("⚠️ ", "").toLowerCase()}`
-                : item.med.medicamento
-            }
+                ? avisoReceita.replace("⚠️ ", "").toLowerCase()
+                : null,
+            ]
+              .filter(Boolean)
+              .join(", ")}
             className={`rounded-[var(--radius)] p-5 ${
               avisoReceita
-                ? "bg-[#fde8e8] ring-1 ring-[#f0b4b4]"
-                : "bg-white"
+                ? `bg-[#fde8e8] ${item.semanal ? "ring-2 ring-[#38bdf8]" : "ring-1 ring-[#f0b4b4]"}`
+                : item.semanal
+                  ? "bg-[#e0f2fe] ring-1 ring-[#7dd3fc]"
+                  : "bg-white"
             }`}
           >
             <div className="flex items-start gap-3">
-              <input
-                type="checkbox"
-                checked={separado}
-                onChange={() => alternarSeparado(item.chave)}
-                aria-label={`Marcar ${item.med.medicamento} como separado`}
-                className="mt-1 h-7 w-7 shrink-0 accent-[var(--accent-strong)]"
-              />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3
                     className={`text-base font-extrabold ${
-                      separado
-                        ? "text-[var(--dim)] line-through"
-                        : ""
+                      completo ? "text-[var(--dim)] line-through" : ""
                     }`}
                   >
                     {nomeComDose(item.med.medicamento, item.med.dose)}
@@ -3847,6 +3959,15 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                   <SeloControlado med={item.med} />
                   <SeloTagSus med={item.med} />
                 </div>
+                {item.semanal && item.diaSemana !== null && (
+                  <p className="mt-1.5 text-sm font-bold text-[#075985]">
+                    📅 Semanal — só {DIAS_SEMANA[item.diaSemana]} (
+                    {item.dias
+                      .map((d) => rotuloCheckbox(d).baixo)
+                      .join(", ")}
+                    )
+                  </p>
+                )}
                 {avisoReceita && (
                   <p className="mt-1.5 text-sm font-bold text-[#a33b3b]">
                     {avisoReceita}
@@ -3854,7 +3975,7 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                 )}
                 <p
                   className={`mt-1 text-lg font-extrabold tracking-wide ${
-                    separado
+                    completo
                       ? "text-[var(--dim)] line-through"
                       : "text-[var(--accent-strong)]"
                   }`}
@@ -3862,15 +3983,57 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                   {item.horarios.join(" · ")}
                 </p>
                 <p className="mt-1 text-sm text-[var(--dim)]">
-                  {cp !== null
-                    ? `${formatarNumero(cp)} cp por horário${
-                        totalCp !== null
-                          ? ` · ${formatarNumero(totalCp)} cp no dia`
+                  {cp !== null && totalCpDia !== null
+                    ? `${formatarNumero(cp)} cp por horário · ${formatarNumero(totalCpDia)} cp ${item.semanal ? "no dia dele" : "por dia"}${
+                        item.dias.length > 1
+                          ? ` · ${formatarNumero(totalCpDia * item.dias.length)} cp nos ${item.dias.length} dias`
                           : ""
                       }`
                     : descricaoDose(item.med) || "sem cp por dose no cadastro"}
-                  {separado ? " · separado ✅" : ""}
+                  {completo
+                    ? " · separado ✅"
+                    : feitos > 0
+                      ? ` · ${feitos} de ${item.dias.length} dias separados`
+                      : ""}
                 </p>
+              </div>
+              <div
+                className="flex shrink-0 flex-col gap-1.5"
+                role="group"
+                aria-label={`Dias para separar ${item.med.medicamento}`}
+              >
+                {item.dias.map((dia) => {
+                  const marcado = estaSeparado(dia.iso, item.chave);
+                  const rotulo = rotuloCheckbox(dia);
+                  return (
+                    <label
+                      key={dia.iso}
+                      className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 leading-tight ${
+                        marcado
+                          ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                          : item.semanal
+                            ? "bg-[#bae6fd] text-[#075985] ring-1 ring-[#38bdf8]"
+                            : "bg-[var(--bg)] text-[var(--dim)]"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={marcado}
+                        onChange={() => alternarSeparado(dia.iso, item.chave)}
+                        aria-label={`Marcar ${item.med.medicamento} como separado ${nomeDiaLongo(dia)}`}
+                        className="h-6 w-6 shrink-0 accent-[var(--accent-strong)]"
+                      />
+                      <span>
+                        <span className="block text-xs font-extrabold capitalize">
+                          {rotulo.cima}
+                        </span>
+                        <span className="block text-[10px] font-semibold">
+                          {rotulo.baixo}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
           </article>
@@ -7913,10 +8076,13 @@ function Sobre({
             marca o medicamento que fica com quem toma: a tag aparece só
             para quem cuida, na listagem, e ele não entra na tela Separar
             medicamentos (menu ao lado de Medicações e Configurações, só
-            de quem cuida), onde quem cuida separa as caixinhas de um dia
-            por vez — hoje pré-selecionado, próximos 7 dias — com a lista
-            por medicamento, mais horários primeiro, semanais só no dia
-            deles e checkbox de separado guardado por data. Nas duas
+            de quem cuida), onde quem cuida seleciona quantos dias quiser
+            de uma vez — hoje já vem selecionado, sem limite de dias —
+            com a lista por medicamento, mais horários primeiro, um
+            checkbox por dia selecionado à direita de cada bloco
+            (semanais só aparecem quando o dia deles está selecionado,
+            com o bloco destacado em azul-céu e só o checkbox desse
+            dia) e marcações guardadas por data. Nas duas
             telas, medicamento controlado ganha a tag Controlado,
             medicamento do SUS ganha a tag SUS, e quem
             está nos avisos de receita por vencer ou sem receita vigente

@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.1.2
+# Código-fonte de referência da tela — skill 2.2.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -137,11 +137,27 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     e de exame e demais selos) tem cor própria, sem repetir, definida
     num componente compartilhado único — a mesma cor em todas as
     telas (Hoje, Estoque, Receitas, Exames, Medicações e Separar).
+  - Separar vários dias de uma vez (2.2.0): a tela Separar deixa de
+    ser um dia por vez — selecionam-se quantos dias quiser, sem
+    limite (hoje já vem selecionado; "Mostrar mais dias" estende a
+    janela de 7 em 7, "Voltar para só hoje" desfaz). À direita de
+    cada bloco de medicamento aparece um checkbox por dia
+    selecionado em que ele entra, rotulado com o dia (Hoje/Amanhã/
+    dia da semana + data): pega-se o medicamento uma vez e já se
+    distribui nas caixinhas de todos os dias. Semanal só aparece
+    quando o dia da semana dele está selecionado, com a tag
+    Semanal, o bloco destacado em azul-céu (a cor da tag), aviso no
+    topo da lista e só o checkbox do dia dele. Marcar todos os dias
+    risca o medicamento sem sumir da lista; marcações guardadas por
+    data + medicamento no aparelho; progresso conta as marcações
+    possíveis (medicamento × dia). Ordenação, "fica com quem toma"
+    fora da tela e destaque vermelho de receita continuam como
+    antes.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `f2323302`
+## Código de conferência do fonte: `526d069a`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,
