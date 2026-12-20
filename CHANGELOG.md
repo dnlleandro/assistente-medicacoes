@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.1 — 20/12/2026
+
+- Separar com botão Salvar e confirmação ao sair sem salvar.
+  Código: ca288a73.
+
 ## 2.3.0 — 20/12/2026
 
 - Separações gravadas na planilha, últimos 7 dias; Hoje mostra até

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { createRoot } from "react-dom/client";
@@ -907,6 +914,26 @@ export function App() {
     void queryClient.invalidateQueries({ queryKey: ["dados"] });
   };
 
+  // Separar (2.3.1): as marcações são edição local até o botão Salvar
+  // gravar na planilha. Sair da tela (trocar de aba/menu) com
+  // alterações não salvas pede confirmação — Salvar, Descartar ou
+  // Continuar aqui — em vez de perder as marcações em silêncio.
+  const separarControleRef = useRef<SepararControle | null>(null);
+  const [saidaSepararPendente, setSaidaSepararPendente] =
+    useState<Aba | null>(null);
+  const [salvandoParaSair, setSalvandoParaSair] = useState(false);
+  const irParaAba = (destino: Aba) => {
+    if (
+      destino !== aba &&
+      aba === "separar" &&
+      separarControleRef.current?.temAlteracoesNaoSalvas()
+    ) {
+      setSaidaSepararPendente(destino);
+      return;
+    }
+    setAba(destino);
+  };
+
   const atualizar = useMutation({
     // Sem invalidação automática do SDK: sucesso de mutação não pode
     // marcar as consultas como velhas nem fazer a tela buscar sozinha.
@@ -1017,7 +1044,7 @@ export function App() {
               key={id}
               type="button"
               aria-pressed={aba === id}
-              onClick={() => setAba(id)}
+              onClick={() => irParaAba(id)}
               className={`flex flex-col items-center justify-center gap-0.5 px-1 py-2.5 text-[13px] leading-tight font-bold sm:flex-row sm:gap-1.5 sm:text-base ${
                 indice > 0 ? "border-l border-[var(--border)]" : ""
               } ${
@@ -1042,7 +1069,7 @@ export function App() {
             <button
               type="button"
               aria-pressed={aba === "separar"}
-              onClick={() => setAba("separar")}
+              onClick={() => irParaAba("separar")}
               className={`rounded-full px-4 py-1.5 text-sm font-bold ${
                 aba === "separar"
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
@@ -1054,7 +1081,7 @@ export function App() {
             <button
               type="button"
               aria-pressed={aba === "medicamentos"}
-              onClick={() => setAba("medicamentos")}
+              onClick={() => irParaAba("medicamentos")}
               className={`rounded-full px-4 py-1.5 text-sm font-bold ${
                 aba === "medicamentos"
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
@@ -1066,7 +1093,7 @@ export function App() {
             <button
               type="button"
               aria-pressed={aba === "configuracoes"}
-              onClick={() => setAba("configuracoes")}
+              onClick={() => irParaAba("configuracoes")}
               className={`rounded-full px-4 py-1.5 text-sm font-bold ${
                 aba === "configuracoes"
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
@@ -1123,7 +1150,7 @@ export function App() {
                   </p>
                   <button
                     type="button"
-                    onClick={() => setAba("exames")}
+                    onClick={() => irParaAba("exames")}
                     className="mt-2 rounded-full bg-[var(--accent)] px-3 py-1 font-semibold text-[var(--on-accent)]"
                   >
                     Ir para a aba Exames
@@ -1191,7 +1218,7 @@ export function App() {
             dados={dados}
             infusao={exibido?.infusao ?? { config: null, historico: [] }}
             exames={exibido?.exames ?? []}
-            irPara={setAba}
+            irPara={irParaAba}
             acompanharOperacao={acompanharOperacao}
           />
         )}
@@ -1227,7 +1254,9 @@ export function App() {
         {dados && QUEM_CUIDA && aba === "separar" && (
           <SepararMedicamentos
             dados={dados}
+            operacoes={operacoes}
             acompanharOperacao={acompanharOperacao}
+            controleRef={separarControleRef}
           />
         )}
         {dados && QUEM_CUIDA && aba === "medicamentos" && (
@@ -1255,6 +1284,64 @@ export function App() {
           <AtualizacaoAssistente />
         </footer>
       </main>
+
+      {saidaSepararPendente && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Alterações não salvas na tela Separar"
+        >
+          <div className="w-full max-w-sm rounded-[var(--radius)] bg-white p-5">
+            <h2 className="text-lg font-bold">⚠️ Alterações não salvas</h2>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              Você marcou medicamentos na tela Separar e ainda não salvou.
+              Se sair agora sem salvar, as marcações se perdem.
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={salvandoParaSair}
+                onClick={async () => {
+                  const destino = saidaSepararPendente;
+                  setSalvandoParaSair(true);
+                  const salvou =
+                    (await separarControleRef.current?.salvar()) ?? false;
+                  setSalvandoParaSair(false);
+                  setSaidaSepararPendente(null);
+                  // Se não salvou, fica na tela Separar, onde o erro e
+                  // o botão Salvar aparecem para tentar de novo.
+                  if (salvou) setAba(destino);
+                }}
+                className="rounded-full bg-[var(--accent-strong)] px-5 py-2.5 font-bold text-white disabled:opacity-50"
+              >
+                {salvandoParaSair ? "Salvando…" : "Salvar e sair"}
+              </button>
+              <button
+                type="button"
+                disabled={salvandoParaSair}
+                onClick={() => {
+                  const destino = saidaSepararPendente;
+                  separarControleRef.current?.descartar();
+                  setSaidaSepararPendente(null);
+                  setAba(destino);
+                }}
+                className="rounded-full bg-[var(--bg)] px-5 py-2.5 font-bold text-[#a33b3b] disabled:opacity-50"
+              >
+                Descartar e sair
+              </button>
+              <button
+                type="button"
+                disabled={salvandoParaSair}
+                onClick={() => setSaidaSepararPendente(null)}
+                className="rounded-full bg-[var(--bg)] px-5 py-2.5 font-bold text-[var(--dim)] disabled:opacity-50"
+              >
+                Continuar aqui
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {sobreAberto && (
         <Sobre
@@ -3672,7 +3759,7 @@ function MedicamentosCadastrados({
 }
 
 // ---- Separar medicamentos (2.0.0, só quem cuida; vários dias na 2.2.0;
-// marcações na planilha na 2.3.0) ----
+// marcações na planilha na 2.3.0; botão Salvar na 2.3.1) ----
 // Quem cuida separa os medicamentos nas caixinhas de cada horário,
 // pegando um medicamento por vez e distribuindo nos horários dele —
 // por isso a lista é por medicamento, ordenada por mais horários
@@ -3689,11 +3776,14 @@ function MedicamentosCadastrados({
 // semanal, só o checkbox do dia dele. Marcar todos os dias risca o
 // medicamento, sem sumir da lista; o progresso conta as marcações
 // possíveis (medicamento × dia). As marcações moram na aba Separações
-// da planilha (2.3.0) — marcar grava o registro do dia+medicamento,
+// da planilha (2.3.0) — marcar cria o registro do dia+medicamento,
 // desmarcar apaga, e cada gravação apaga os registros com data
-// anterior a 7 dias atrás. A tela junta as marcações de alguns
-// segundos e grava de uma vez; até a releitura confirmar, o checkbox
-// mostra a marcação feita aqui. É desta aba que a tela Hoje dos dois
+// anterior a 7 dias atrás. Desde a 2.3.1, marcar/desmarcar é edição
+// local: nada vai para a planilha até o botão Salvar (fixo no rodapé
+// da tela) gravar tudo de uma vez, e "Salvo" só aparece depois que a
+// releitura confirma. Com alterações não salvas, a tela avisa e sair
+// (trocar de aba/menu ou fechar) pede confirmação: Salvar, Descartar
+// ou Continuar aqui. É desta aba que a tela Hoje dos dois
 // lados lê até que dia há remédio separado e o aviso de amanhã.
 
 interface DiaSeparar {
@@ -3715,12 +3805,25 @@ interface ItemSeparar {
   dias: DiaSeparar[];
 }
 
+// Controle que a tela Separar expõe para o App (2.3.1): sair da tela
+// com alterações não salvas pede confirmação (Salvar / Descartar /
+// Continuar aqui) em vez de perder as marcações em silêncio.
+interface SepararControle {
+  temAlteracoesNaoSalvas: () => boolean;
+  salvar: () => Promise<boolean>;
+  descartar: () => void;
+}
+
 function SepararMedicamentos({
   dados,
+  operacoes,
   acompanharOperacao,
+  controleRef,
 }: {
   dados: Snapshot;
+  operacoes: Dados["operacoes"];
   acompanharOperacao: () => void;
+  controleRef: RefObject<SepararControle | null>;
 }) {
   const agora = agoraSP();
   // Janela de dias mostrada; "Mostrar mais dias" estende sem limite.
@@ -3816,74 +3919,169 @@ function SepararMedicamentos({
     }
     return conjunto;
   }, [dados]);
-  // Alterações feitas aqui ainda não confirmadas na releitura: o
-  // checkbox mostra a marcação na hora e a gravação vai em lote,
-  // poucos segundos depois da última marcação.
-  const [alteracoesLocais, setAlteracoesLocais] = useState<
-    Record<string, boolean>
+  // Edição local (2.3.1): marcar/desmarcar mexe só nesta tela. Nada
+  // vai para a planilha até o botão Salvar (fixo no rodapé da tela)
+  // gravar tudo de uma vez na aba Separações; "Salvo" só aparece
+  // depois que a releitura confirma a gravação. Sair da tela com
+  // alterações não salvas pede confirmação (ver SepararControle).
+  const [edicoes, setEdicoes] = useState<
+    Record<string, { data: string; medicamento: string; separado: boolean }>
   >({});
-  const [aguardandoGravacao, setAguardandoGravacao] = useState(0);
+  const [salvando, setSalvando] = useState(false);
+  const [salvo, setSalvo] = useState(false);
   const [erroGravacao, setErroGravacao] = useState<string | null>(null);
-  const pendentesRef = useRef(
-    new Map<string, { data: string; medicamento: string; separado: boolean }>(),
+  // Operação de gravação aguardando a releitura confirmar.
+  const [operacaoSalvandoId, setOperacaoSalvandoId] = useState<number | null>(
+    null,
   );
-  const temporizadorRef = useRef<number | undefined>(undefined);
+  const enviadasRef = useRef<
+    { data: string; medicamento: string; separado: boolean }[]
+  >([]);
+  const resolverSalvarRef = useRef<((ok: boolean) => void) | null>(null);
+  const promessaSalvarRef = useRef<Promise<boolean> | null>(null);
+  const limiteSalvarRef = useRef<number | undefined>(undefined);
+
+  // O que difere da planilha é o que falta salvar (marcar e desmarcar
+  // de volta ao estado da planilha não conta como alteração).
+  const pendentes = useMemo(
+    () =>
+      Object.entries(edicoes)
+        .filter(([chave, e]) => e.separado !== separadosPlanilha.has(chave))
+        .map(([, e]) => e),
+    [edicoes, separadosPlanilha],
+  );
+  const temNaoSalvas = pendentes.length > 0;
+
+  const encerrarSalvar = (ok: boolean, erro?: string) => {
+    window.clearTimeout(limiteSalvarRef.current);
+    setSalvando(false);
+    setOperacaoSalvandoId(null);
+    promessaSalvarRef.current = null;
+    if (erro) setErroGravacao(erro);
+    resolverSalvarRef.current?.(ok);
+    resolverSalvarRef.current = null;
+  };
+
   const gravar = useMutation({
     meta: { skipAutoInvalidate: true },
     mutationFn: (
       alteracoes: { data: string; medicamento: string; separado: boolean }[],
     ) => api.registrarSeparacoes({ alteracoes }),
-    onSuccess: (_resultado, alteracoes) => {
-      for (const alt of alteracoes) {
-        const chave = `${alt.data}|${alt.medicamento.trim().toLowerCase()}`;
-        // Só sai da fila o que não foi mexido de novo enquanto gravava.
-        if (pendentesRef.current.get(chave)?.separado === alt.separado) {
-          pendentesRef.current.delete(chave);
-        }
-      }
-      setAguardandoGravacao(pendentesRef.current.size);
-      setErroGravacao(null);
+    onSuccess: (resultado) => {
+      // Gravando na planilha pelo agente: só conclui quando a
+      // releitura confirmar (operação concluída, efeito abaixo).
+      setOperacaoSalvandoId(resultado.operacaoId);
       acompanharOperacao();
+      // Sem confirmação em 3 minutos, destrava a tela mantendo as
+      // marcações: salvar de novo é seguro (mesmo registro).
+      window.clearTimeout(limiteSalvarRef.current);
+      limiteSalvarRef.current = window.setTimeout(() => {
+        encerrarSalvar(
+          false,
+          "A confirmação da gravação não chegou. As marcações continuam aqui; toque em Salvar para tentar de novo.",
+        );
+      }, 3 * 60 * 1000);
     },
     onError: (erro) => {
-      // As marcações continuam na tela e na fila: a próxima marcação
-      // (ou tocar de novo no checkbox) tenta gravar tudo outra vez.
-      setErroGravacao(
+      encerrarSalvar(
+        false,
         erro instanceof Error
           ? erro.message
           : "Não consegui gravar as marcações na planilha.",
       );
     },
   });
-  const agendarGravacao = () => {
-    window.clearTimeout(temporizadorRef.current);
-    temporizadorRef.current = window.setTimeout(() => {
-      const alteracoes = [...pendentesRef.current.values()];
-      if (alteracoes.length > 0 && !gravar.isPending) {
-        gravar.mutate(alteracoes);
-      }
-    }, 4000);
+
+  // A releitura confirma (ou não) a gravação: operação concluída =
+  // marcações na planilha, mostra "Salvo"; operação com erro mantém
+  // as edições locais para tentar de novo.
+  useEffect(() => {
+    if (operacaoSalvandoId === null) return;
+    const op = operacoes.find((o) => o.id === operacaoSalvandoId);
+    if (!op || op.status === "pendente") return;
+    if (op.status === "concluida") {
+      const enviadas = enviadasRef.current;
+      setEdicoes((atual) => {
+        const resto = { ...atual };
+        for (const alt of enviadas) {
+          const chave = `${alt.data}|${alt.medicamento.trim().toLowerCase()}`;
+          if (resto[chave]?.separado === alt.separado) delete resto[chave];
+        }
+        return resto;
+      });
+      setSalvo(true);
+      setErroGravacao(null);
+      encerrarSalvar(true);
+    } else {
+      encerrarSalvar(
+        false,
+        op.erro ??
+          "Não consegui gravar as marcações na planilha. Confira e toque em Salvar para tentar de novo.",
+      );
+    }
+    // encerrarSalvar é estável o bastante para este efeito.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [operacoes, operacaoSalvandoId]);
+
+  const salvar = (): Promise<boolean> => {
+    if (promessaSalvarRef.current) return promessaSalvarRef.current;
+    if (pendentes.length === 0) return Promise.resolve(true);
+    setSalvando(true);
+    setSalvo(false);
+    setErroGravacao(null);
+    enviadasRef.current = pendentes;
+    const promessa = new Promise<boolean>((resolve) => {
+      resolverSalvarRef.current = resolve;
+    });
+    promessaSalvarRef.current = promessa;
+    gravar.mutate(pendentes);
+    return promessa;
   };
-  useEffect(
-    () => () => window.clearTimeout(temporizadorRef.current),
-    [],
-  );
+
+  const descartar = () => {
+    setEdicoes({});
+    setSalvo(false);
+    setErroGravacao(null);
+  };
+
+  // Expõe o controle para o App confirmar a saída da tela.
+  useEffect(() => {
+    controleRef.current = {
+      temAlteracoesNaoSalvas: () => temNaoSalvas,
+      salvar,
+      descartar,
+    };
+    return () => {
+      controleRef.current = null;
+    };
+  });
+
+  // Fechar/recarregar a página com alterações não salvas: o navegador
+  // pede confirmação (quando o aparelho permite esse aviso).
+  useEffect(() => {
+    if (!temNaoSalvas) return;
+    const aoSair = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", aoSair);
+    return () => window.removeEventListener("beforeunload", aoSair);
+  }, [temNaoSalvas]);
+
   const estaSeparado = (dataISO: string, medicamento: string) => {
     const chave = `${dataISO}|${medicamento.trim().toLowerCase()}`;
-    return alteracoesLocais[chave] ?? separadosPlanilha.has(chave);
+    return edicoes[chave]?.separado ?? separadosPlanilha.has(chave);
   };
   const alternarSeparado = (dataISO: string, medicamento: string) => {
+    if (salvando) return;
     const chave = `${dataISO}|${medicamento.trim().toLowerCase()}`;
     const novoValor = !estaSeparado(dataISO, medicamento);
-    setAlteracoesLocais((atual) => ({ ...atual, [chave]: novoValor }));
-    pendentesRef.current.set(chave, {
-      data: dataISO,
-      medicamento,
-      separado: novoValor,
-    });
-    setAguardandoGravacao(pendentesRef.current.size);
+    setEdicoes((atual) => ({
+      ...atual,
+      [chave]: { data: dataISO, medicamento, separado: novoValor },
+    }));
+    setSalvo(false);
     setErroGravacao(null);
-    agendarGravacao();
   };
   // Progresso pelas marcações possíveis: medicamento × dia em que ele
   // entra (diário conta em cada dia selecionado; semanal, só no dele).
@@ -3957,10 +4155,14 @@ function SepararMedicamentos({
             </p>
             <p>
               Marcar todos os dias risca o medicamento, sem sumir da
-              lista. As marcações são gravadas na{" "}
-              <strong>planilha</strong> (aba Separações, poucos segundos
-              depois da última marcação; desmarcar apaga o registro) e
-              só os <strong>últimos 7 dias</strong> ficam guardados. O
+              lista. Marcar e desmarcar é <strong>edição local</strong>:
+              nada vai para a planilha até tocar em{" "}
+              <strong>Salvar</strong> (botão fixo no rodapé da tela), que
+              grava tudo de uma vez na aba Separações (desmarcar apaga o
+              registro) e só mostra <strong>“Salvo”</strong> depois que
+              a releitura confirma. Com alterações não salvas, a tela
+              avisa — e sair sem salvar pede confirmação. Só os{" "}
+              <strong>últimos 7 dias</strong> ficam guardados. O
               progresso conta as marcações possíveis (medicamento ×
               dia), e a tela <strong>Hoje dos dois lados</strong>{" "}
               mostra até que dia há remédio separado, com aviso quando
@@ -4062,17 +4264,27 @@ function SepararMedicamentos({
                   totalFeito === totalPossivel ? " — tudo separado ✅" : ""
                 }`}
         </p>
-        {(aguardandoGravacao > 0 || gravar.isPending) && !erroGravacao && (
+        {salvando && (
           <p className="mt-2 text-sm font-semibold text-[var(--dim)]" aria-live="polite">
-            {gravar.isPending
-              ? "⏳ Gravando as marcações na planilha…"
-              : `⏳ ${aguardandoGravacao} marcaç${aguardandoGravacao === 1 ? "ão" : "ões"} aguardando gravar na planilha…`}
+            ⏳ Salvando as marcações na planilha…
+          </p>
+        )}
+        {!salvando && temNaoSalvas && !erroGravacao && (
+          <p className="mt-2 text-sm font-bold text-[#a33b3b]" aria-live="polite">
+            ⚠️ {pendentes.length} alteraç{pendentes.length === 1 ? "ão" : "ões"}{" "}
+            não salva{pendentes.length === 1 ? "" : "s"} — toque em Salvar
+            para gravar na planilha.
+          </p>
+        )}
+        {!salvando && salvo && !temNaoSalvas && (
+          <p className="mt-2 text-sm font-bold text-[#3f7a1e]" aria-live="polite">
+            ✅ Salvo na planilha.
           </p>
         )}
         {erroGravacao && (
           <p className="mt-2 text-sm font-bold text-[#a33b3b]" aria-live="polite">
             ⚠️ {erroGravacao} As marcações continuam aqui na tela; toque em
-            um checkbox para tentar gravar de novo.
+            Salvar para tentar de novo.
           </p>
         )}
         {totalPossivel > 0 && (
@@ -4218,6 +4430,7 @@ function SepararMedicamentos({
                       <input
                         type="checkbox"
                         checked={marcado}
+                        disabled={salvando}
                         onChange={() => alternarSeparado(dia.iso, item.med.medicamento)}
                         aria-label={`Marcar ${item.med.medicamento} como separado ${nomeDiaLongo(dia)}`}
                         className="h-6 w-6 shrink-0 accent-[var(--accent-strong)]"
@@ -4238,6 +4451,34 @@ function SepararMedicamentos({
           </article>
         );
       })}
+
+      {/* Salvar fixo (2.3.1): as marcações são edição local até aqui;
+          o botão grava tudo de uma vez na aba Separações e só mostra
+          "Salvo" depois que a releitura confirma. */}
+      <div className="sticky bottom-safe-offset-4 z-10 flex items-center justify-between gap-3 rounded-[var(--radius)] bg-white p-3 shadow-lg ring-1 ring-[var(--border)]">
+        <p className="min-w-0 text-sm font-bold" aria-live="polite">
+          {salvando ? (
+            <span className="text-[var(--dim)]">⏳ Salvando na planilha…</span>
+          ) : temNaoSalvas ? (
+            <span className="text-[#a33b3b]">
+              ⚠️ {pendentes.length} alteraç{pendentes.length === 1 ? "ão" : "ões"}{" "}
+              não salva{pendentes.length === 1 ? "" : "s"}
+            </span>
+          ) : salvo ? (
+            <span className="text-[#3f7a1e]">✅ Salvo</span>
+          ) : (
+            <span className="text-[var(--dim)]">Tudo salvo</span>
+          )}
+        </p>
+        <button
+          type="button"
+          disabled={salvando || !temNaoSalvas}
+          onClick={() => void salvar()}
+          className="shrink-0 rounded-full bg-[var(--accent-strong)] px-6 py-2.5 font-bold text-white disabled:opacity-40"
+        >
+          {salvando ? "Salvando…" : "Salvar"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -8281,9 +8522,12 @@ function Sobre({
             checkbox por dia selecionado à direita de cada bloco
             (semanais só aparecem quando o dia deles está selecionado,
             com o bloco destacado em azul-céu e só o checkbox desse
-            dia), com as marcações gravadas na aba Separações da
-            planilha (desmarcar apaga o registro; só os últimos 7 dias
-            ficam guardados). A tela Hoje dos dois lados mostra até que
+            dia). Marcar e desmarcar é edição local: o botão Salvar,
+            fixo no rodapé da tela, grava tudo de uma vez na aba
+            Separações da planilha (desmarcar apaga o registro; só os
+            últimos 7 dias ficam guardados) e só mostra “Salvo” depois
+            que a releitura confirma; sair da tela com alterações não
+            salvas pede confirmação. A tela Hoje dos dois lados mostra até que
             dia há remédio separado completo e avisa, nos dois lados,
             quando amanhã ainda não está separado. Nas duas
             telas, medicamento controlado ganha a tag Controlado,

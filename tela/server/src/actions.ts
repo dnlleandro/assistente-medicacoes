@@ -1873,12 +1873,14 @@ export const Actions = {
     },
   }),
 
-  // Separações (2.3.0, só quem cuida): as marcações da tela Separar
-  // medicamentos gravam na aba Separações da planilha (Data,
-  // Medicamento, Separado, Quem separou, Atualizado em) — marcar cria
-  // ou atualiza a linha do dia+medicamento, desmarcar apaga a linha.
-  // A tela junta as marcações de alguns segundos e manda de uma vez,
-  // para não abrir várias escritas ao mesmo tempo na mesma aba. Cada
+  // Separações (2.3.0, só quem cuida; botão Salvar na 2.3.1): as
+  // marcações da tela Separar medicamentos gravam na aba Separações
+  // da planilha (Data, Medicamento, Separado, Quem separou,
+  // Atualizado em) — marcar cria ou atualiza a linha do
+  // dia+medicamento, desmarcar apaga a linha. Na tela, marcar é
+  // edição local: o botão Salvar manda todas as alterações de uma
+  // vez, para não abrir várias escritas ao mesmo tempo na mesma aba,
+  // e "Salvo" só aparece com a releitura confirmando. Cada
   // gravação apaga também os registros com data anterior a 7 dias
   // atrás: só os últimos 7 dias ficam guardados. Só conclui com a
   // releitura confirmando cada alteração e a limpeza. É desta aba que

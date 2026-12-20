@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.3.0
+# Código-fonte de referência da tela — skill 2.3.1
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -165,11 +165,21 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     remédio separado completo e avisa nos dois lados quando amanhã
     ainda não está separado (com botão para a tela Separar só para
     quem cuida).
+  - Separar com botão Salvar (2.3.1): marcar/desmarcar na tela
+    Separar vira edição local — nada vai para a planilha até o botão
+    "Salvar" (fixo no rodapé da tela) gravar todas as alterações de
+    uma vez na aba Separações, e "Salvo" só aparece depois que a
+    releitura confirma a gravação. Com alterações não salvas, a tela
+    avisa quantas são; sair da tela (trocar de aba/menu) pede
+    confirmação com Salvar / Descartar / Continuar aqui, e fechar ou
+    recarregar a página também pede confirmação quando o aparelho
+    permite esse aviso. Desmarcar de volta ao estado da planilha não
+    conta como alteração pendente.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `f33acb10`
+## Código de conferência do fonte: `ca288a73`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,
