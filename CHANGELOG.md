@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0 — 20/12/2026
+
+- Separações gravadas na planilha, últimos 7 dias; Hoje mostra até
+  que dia há remédio separado e avisa se amanhã faltar.
+  Código: f33acb10.
+
 ## 2.2.0 — 20/12/2026
 
 - Separar vários dias de uma vez, checkbox por dia em cada

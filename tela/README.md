@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.2.0
+# Código-fonte de referência da tela — skill 2.3.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -153,11 +153,23 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     possíveis (medicamento × dia). Ordenação, "fica com quem toma"
     fora da tela e destaque vermelho de receita continuam como
     antes.
+  - Separações na planilha (2.3.0): as marcações da tela Separar
+    gravam na aba Separações da planilha (Data, Medicamento,
+    Separado, Quem separou, Atualizado em) — marcar cria/atualiza o
+    registro do dia+medicamento, desmarcar apaga, e cada gravação
+    apaga os registros com data anterior a 7 dias atrás (só os
+    últimos 7 dias ficam guardados), só concluindo com a releitura
+    confirmando. A tela junta as marcações de alguns segundos e
+    grava em lote. "Mostrar menos dias" volta a janela para a semana
+    atual (padrão). A tela Hoje dos dois lados mostra até que dia há
+    remédio separado completo e avisa nos dois lados quando amanhã
+    ainda não está separado (com botão para a tela Separar só para
+    quem cuida).
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `526d069a`
+## Código de conferência do fonte: `f33acb10`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

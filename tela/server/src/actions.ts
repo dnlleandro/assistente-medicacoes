@@ -203,6 +203,22 @@ const infusaoPlanilhaSchema = z.object({
   observacao: z.string().max(1000).default(""),
 });
 
+// Aba Separações (2.3.0): uma linha por medicamento separado para um
+// dia — Data (dd/mm/aaaa), Medicamento, Separado (sim), Quem separou,
+// Atualizado em. É o registro das caixinhas que quem cuida separa na
+// tela Separar medicamentos: desmarcar apaga a linha, e cada gravação
+// apaga também os registros com data anterior a 7 dias atrás (só os
+// últimos 7 dias ficam guardados). Os dois lados leem esta aba: a tela
+// Hoje mostra até que dia há remédio separado e avisa quando amanhã
+// ainda não está separado.
+const separacaoSchema = z.object({
+  data: texto,
+  medicamento: texto,
+  separado: texto,
+  quemSeparou: texto,
+  atualizadoEm: texto,
+});
+
 const snapshotSchema = z.object({
   medicacoes: z.array(medicacaoSchema).max(200),
   estoque: z.array(estoqueSchema).max(200),
@@ -221,6 +237,10 @@ const snapshotSchema = z.object({
   // retrato guardado mantém os exames/infusões que já tinha.
   exames: z.array(examePlanilhaSchema).max(500).optional(),
   infusoes: z.array(infusaoPlanilhaSchema).max(50).optional(),
+  // Aba Separações da 2.3.0. Opcional (sem padrão) pelo mesmo motivo:
+  // retrato antigo, sem a aba, mantém as separações já lidas e a
+  // abertura relê a planilha para buscá-las.
+  separacoes: z.array(separacaoSchema).max(2000).optional(),
 });
 
 type Snapshot = z.infer<typeof snapshotSchema>;
@@ -414,13 +434,14 @@ function instrucoesLeitura(): string {
   return [
     `Leia a planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) com o conector Google Sheets:`,
     `/opt/hatch/bin/hatch_gws_cli sheets spreadsheets values get --params '{"spreadsheetId":"${PLANILHA_ID}","range":"<ABA>"}'`,
-    `para as abas: "Medicações!A1:R100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Config!A1:B100" e "Movimentos!A1:G1000".`,
+    `para as abas: "Medicações!A1:R100", "Estoque!A1:E100", "Receitas!A1:K100", "Exames!A1:N200", "Infusões!A1:H50", "Confirmações!A1:G500", "Separações!A1:E1000", "Config!A1:B100" e "Movimentos!A1:G1000".`,
     `Depois chame a ação salvarSnapshot deste Space com os valores EXATAMENTE como estão nas células (texto, sem converter números, sem inventar nada), pulando a linha de cabeçalho de cada aba:`,
     `- medicacoes: colunas Medicamento, Dose, Cp por dose, Horários, Frequência, Controlado, Status, Consumo cp/dia, Total dia, Observação, SUS, Processo SUS (meses), Receita SUS, Processo SUS vence em, Intervalo (horas), Horário de início, ID, Fica com quem toma → medicamento, dose, cpPorDose, horarios, frequencia, controlado, status, consumoCpDia, totalDia, observacao, sus, processoSusMeses, receitaSus, processoSusVenceEm, intervaloHoras, horarioInicio, id, ficaComQuemToma. Célula vazia ou ausente = "". O ID (coluna Q) é a chave do cadastro e Fica com quem toma (coluna R) é sim/não: traga os dois exatamente como estão nas células.`,
     `- estoque: Medicamento, Saldo registrado (cp), Consumo cp/dia, Dias restantes, Etiqueta → medicamento, saldoCp, consumoCpDia, diasRestantes, etiqueta.`,
     `- receitas: Medicamento, Controlado, Data emissão, Validade (dias), Vence em, Status, Foto, Observação, Médico, Segunda via, Tipo → medicamento, controlado, dataEmissao, validadeDias, venceEm, status, foto, observacao, medico, segundaVia, tipo. Pode haver várias linhas do mesmo medicamento (médicos diferentes, segunda via): traga todas, uma por linha. Tipo vazio continua vazio (receita antiga); não preencha por conta própria.`,
     `- exames: ID, Médico solicitante, Data solicitação, Validade (dias), Vence em, Tipo, Exames pedidos, Preparo, Status, Data realização, Laboratório, Requisição (link Drive), Resultado (link Drive), Observação → id, medico, dataSolicitacao, validadeDias, venceEm, tipo, exames, preparo, status, dataRealizacao, laboratorio, requisicaoLink, resultadoLink, observacao. Uma linha por requisição, todas as linhas com ID preenchido; "Exames pedidos" vem com as quebras de linha exatamente como na célula.`,
     `- infusoes: Medicamento, Dose, Local, Duração sessão (h), Intervalo (semanas), Última infusão, Próxima infusão, Observação → medicamento, dose, local, duracaoHoras, intervaloSemanas, ultimaInfusao, proximaInfusao, observacao. Traga a(s) linha(s) de dados da aba.`,
+    `- separacoes: linhas da aba Separações → Data, Medicamento, Separado, Quem separou, Atualizado em → data, medicamento, separado, quemSeparou, atualizadoEm. Todas as linhas com Data e Medicamento preenchidos; se a aba estiver vazia, lista vazia. Traga as datas exatamente como estão nas células.`,
     `- config: pares Chave/Valor → {chave, valor}.`,
     `- confirmacoes: linhas da aba Confirmações → Data, Bloco, Resposta, Horário da resposta, Quem registrou, Observação, ID → data, bloco, resposta, horarioResposta, quemRegistrou, observacao, id. Todas as linhas com Data ou ID preenchido; se a aba estiver vazia, lista vazia. Não use mais as linhas de Movimentos para isto.`,
     `- movimentosTotal: quantidade total de linhas retornadas na leitura de Movimentos, incluindo o cabeçalho. Conte exatamente; não estime.`,
@@ -438,6 +459,7 @@ async function lerSnapshot(
   temChaveNotificacao: boolean;
   temIdMedicacoes: boolean;
   temFicaComQuemToma: boolean;
+  temSeparacoes: boolean;
 } | null> {
   const db = ctx.db<typeof schema>();
   const [row] = await db.select().from(schema.snapshot).where(eq(schema.snapshot.id, 1));
@@ -478,6 +500,10 @@ async function lerSnapshot(
           m !== null &&
           "ficaComQuemToma" in (m as object),
       ),
+    // Retrato de antes da 2.3.0 não tem a aba Separações: a primeira
+    // abertura depois da atualização relê a planilha para o indicativo
+    // da tela Hoje e as marcações do Separar mostrarem o estado real.
+    temSeparacoes: Array.isArray(bruto.separacoes),
   };
 }
 
@@ -599,7 +625,16 @@ type Verificacao =
   // Exclusão definitiva (1.8.0, só de medicamento já inativo): a linha
   // precisa sumir da aba Medicações relida — localizada pelo ID
   // (1.9.0), para um cadastro novo com o mesmo nome não confundir.
-  | { tipo: "medicamento-ausente"; medicamento: string; id?: string };
+  | { tipo: "medicamento-ausente"; medicamento: string; id?: string }
+  // Separações (2.3.0): cada alteração precisa aparecer na aba relida
+  // (marcado = linha com Separado sim; desmarcado = nenhuma linha sim
+  // daquele dia+medicamento) e nenhum registro anterior ao limite
+  // (7 dias atrás) pode ter sobrado da limpeza.
+  | {
+      tipo: "separacao-lote";
+      alteracoes: { dataISO: string; medicamento: string; separado: boolean }[];
+      limiteISO: string;
+    };
 
 function campoConfere(esperado: string, lido: string): boolean {
   const a = esperado.trim().replace(/\s+/g, " ").toLowerCase();
@@ -620,6 +655,26 @@ function camposConferem(
 }
 
 function verificacaoConfere(verificacao: Verificacao, dados: Snapshot): boolean {
+  if (verificacao.tipo === "separacao-lote") {
+    const linhas = dados.separacoes ?? [];
+    const dataDaLinha = (valor: string) =>
+      parseDataHoraPlanilha(valor)?.data ?? "";
+    const alteracoesOk = verificacao.alteracoes.every((alt) => {
+      const marcada = linhas.some(
+        (l) =>
+          dataDaLinha(l.data) === alt.dataISO &&
+          l.medicamento.trim().toLowerCase() ===
+            alt.medicamento.trim().toLowerCase() &&
+          l.separado.trim().toLowerCase() === "sim",
+      );
+      return alt.separado ? marcada : !marcada;
+    });
+    const limpezaOk = linhas.every((l) => {
+      const d = dataDaLinha(l.data);
+      return !d || d >= verificacao.limiteISO;
+    });
+    return alteracoesOk && limpezaOk;
+  }
   if (verificacao.tipo === "confirmacao-presente") {
     return dados.confirmacoes.some((c) => c.id.trim() === verificacao.id);
   }
@@ -728,7 +783,8 @@ async function criarOperacao(
     | "cadastro-medicamento"
     | "edicao-medicamento"
     | "status-medicamento"
-    | "exclusao-medicamento",
+    | "exclusao-medicamento"
+    | "separacao-medicamento",
   detalhe: string,
   mensagem: (operacaoId: number) => string,
   extras?: {
@@ -1495,7 +1551,7 @@ function prepararMedicamento(args: {
 export const Actions = {
   obterDados: defineAction({
     description:
-      "Retorna o último retrato lido da planilha das medicações (incluindo as abas Exames e Infusões), o controle de infusão e as requisições de exames derivados desse retrato, o estado da atualização e as operações recentes de quem cuida.",
+      "Retorna o último retrato lido da planilha das medicações (incluindo as abas Exames, Infusões e Separações), o controle de infusão e as requisições de exames derivados desse retrato, o estado da atualização e as operações recentes de quem cuida.",
     request: z.object({}),
     response: z.object({
       dados: snapshotSchema.nullable(),
@@ -1513,7 +1569,7 @@ export const Actions = {
       // retrato nenhum: relê a planilha em
       // segundo plano para a tela buscar os dados novos. Fora isso, a tela
       // continua sem se atualizar sozinha, como quem cuida pediu.
-      if (!atual || !atual.temAbasV3 || !atual.temChaveNotificacao || !atual.temIdMedicacoes || !atual.temFicaComQuemToma) {
+      if (!atual || !atual.temAbasV3 || !atual.temChaveNotificacao || !atual.temIdMedicacoes || !atual.temFicaComQuemToma || !atual.temSeparacoes) {
         try {
           await iniciarAtualizacao(ctx, true);
         } catch {
@@ -1557,7 +1613,7 @@ export const Actions = {
 
   salvarSnapshot: defineAction({
     description:
-      "Salva o retrato recém-lido da planilha (medicações, estoque, receitas, exames, infusões, config e confirmações). Chamado pelo agente após ler a planilha; operacaoId marca a operação de quem cuida como concluída somente se a releitura confirmar o registro.",
+      "Salva o retrato recém-lido da planilha (medicações, estoque, receitas, exames, infusões, separações, config e confirmações). Chamado pelo agente após ler a planilha; operacaoId marca a operação de quem cuida como concluída somente se a releitura confirmar o registro.",
     request: snapshotSchema.extend({
       operacaoId: z.number().int().positive().optional(),
     }),
@@ -1572,6 +1628,7 @@ export const Actions = {
         ...dadosBrutos,
         exames: dadosBrutos.exames ?? armazenado?.dados.exames,
         infusoes: dadosBrutos.infusoes ?? armazenado?.dados.infusoes,
+        separacoes: dadosBrutos.separacoes ?? armazenado?.dados.separacoes,
       };
       const ops = await db
         .select()
@@ -1649,7 +1706,7 @@ export const Actions = {
         if (verificacao && !verificacaoConfere(verificacao, dados)) {
           falha = {
             opId: opAtual.id,
-            mensagemReleitura: `A leitura anterior da planilha "${CONFIG.nomePlanilha}" ainda não confirmou este registro: ${opAtual.detalhe}. Releia a planilha agora, do zero, incluindo as abas Exames e Infusões. NÃO escreva nada na planilha nesta releitura; é só leitura, o registro já foi feito. Se na releitura o registro não estiver como esperado, chame registrarFalhaOperacao com operacaoId ${opAtual.id} e um erro curto dizendo o que a planilha mostra, em vez de chamar salvarSnapshot.`,
+            mensagemReleitura: `A leitura anterior da planilha "${CONFIG.nomePlanilha}" ainda não confirmou este registro: ${opAtual.detalhe}. Releia a planilha agora, do zero, incluindo as abas Exames, Infusões e Separações. NÃO escreva nada na planilha nesta releitura; é só leitura, o registro já foi feito. Se na releitura o registro não estiver como esperado, chame registrarFalhaOperacao com operacaoId ${opAtual.id} e um erro curto dizendo o que a planilha mostra, em vez de chamar salvarSnapshot.`,
             erroConfirmacao: `Não consegui confirmar na planilha: ${opAtual.detalhe}. Toque em Atualizar e confira a planilha antes de repetir, para não lançar duas vezes.`,
           };
         }
@@ -1812,6 +1869,150 @@ export const Actions = {
             instrucoesLeitura(),
           ].join("\n"),
         { verificacao: { tipo: "confirmacao-presente", id: idConfirmacao } },
+      );
+    },
+  }),
+
+  // Separações (2.3.0, só quem cuida): as marcações da tela Separar
+  // medicamentos gravam na aba Separações da planilha (Data,
+  // Medicamento, Separado, Quem separou, Atualizado em) — marcar cria
+  // ou atualiza a linha do dia+medicamento, desmarcar apaga a linha.
+  // A tela junta as marcações de alguns segundos e manda de uma vez,
+  // para não abrir várias escritas ao mesmo tempo na mesma aba. Cada
+  // gravação apaga também os registros com data anterior a 7 dias
+  // atrás: só os últimos 7 dias ficam guardados. Só conclui com a
+  // releitura confirmando cada alteração e a limpeza. É desta aba que
+  // os dois lados leem o indicativo da tela Hoje (até que dia há
+  // remédio separado; aviso quando amanhã ainda não está separado).
+  registrarSeparacoes: defineAction({
+    description:
+      "Grava as marcações da tela Separar medicamentos na aba Separações da planilha (só quem cuida): marcar cria/atualiza a linha do dia e medicamento, desmarcar apaga a linha, e registros com data anterior a 7 dias atrás são apagados na mesma gravação. Relê a planilha para confirmar.",
+    request: z.object({
+      alteracoes: z
+        .array(
+          z.object({
+            data: dataISO,
+            medicamento: z.string().trim().min(1).max(200),
+            separado: z.boolean(),
+          }),
+        )
+        .min(1)
+        .max(200),
+    }),
+    response: z.object({ operacaoId: z.number() }),
+    async handler(ctx, args) {
+      exigirQuemCuida(
+        "Separar medicamentos",
+        "Separar medicamentos fica com quem cuida: nesta instalação (quem toma) as marcações de separação não podem ser gravadas.",
+      );
+      const { data: hojeBR, hora } = agoraSP();
+      const [hd = "01", hm = "01", ha = "2026"] = hojeBR.split("/");
+      const hojeISO = `${ha}-${hm}-${hd}`;
+      const limiteISO = somarDiasISO(hojeISO, -7);
+      const limiteBR = isoParaBR(limiteISO);
+      const atual = await lerSnapshot(ctx);
+      if (!atual) {
+        throw new Error(
+          "Ainda não li a planilha nesta instalação. Toque em Atualizar e tente de novo.",
+        );
+      }
+      const diasSemana = [
+        "domingo",
+        "segunda",
+        "terça",
+        "quarta",
+        "quinta",
+        "sexta",
+        "sábado",
+      ];
+      // Última alteração de cada dia+medicamento vale (marcar e
+      // desmarcar no mesmo lote não grava duas vezes).
+      const porChave = new Map<
+        string,
+        { dataISO: string; medicamento: string; separado: boolean }
+      >();
+      for (const alt of args.alteracoes) {
+        if (alt.data < hojeISO || alt.data > somarDiasISO(hojeISO, 90)) {
+          throw new Error(
+            `A data ${isoParaBR(alt.data)} está fora do período de separação (de hoje até 90 dias). Nada foi gravado.`,
+          );
+        }
+        const med = atual.dados.medicacoes.find(
+          (m) =>
+            m.medicamento.trim().toLowerCase() ===
+            alt.medicamento.trim().toLowerCase(),
+        );
+        if (!med || med.status.trim().toLowerCase() !== "ativo") {
+          throw new Error(
+            `${alt.medicamento} não está ativo no cadastro atual. Toque em Atualizar e tente de novo; nada foi gravado.`,
+          );
+        }
+        if (med.ficaComQuemToma.trim().toLowerCase() === "sim") {
+          throw new Error(
+            `${med.medicamento} fica com quem toma e não entra na separação. Nada foi gravado.`,
+          );
+        }
+        if (med.frequencia.trim().toLowerCase().startsWith("sem")) {
+          const textoHorarios = med.horarios.toLowerCase();
+          const diaMed = diasSemana.findIndex(
+            (d) => textoHorarios.includes(d) || textoHorarios.includes(d.replace("ç", "c")),
+          );
+          const diaData = new Date(`${alt.data}T12:00:00Z`).getUTCDay();
+          if (diaMed >= 0 && diaMed !== diaData) {
+            throw new Error(
+              `${med.medicamento} é semanal de ${diasSemana[diaMed]} e não entra em ${isoParaBR(alt.data)}. Nada foi gravado.`,
+            );
+          }
+        }
+        porChave.set(`${alt.data}|${med.medicamento.trim().toLowerCase()}`, {
+          dataISO: alt.data,
+          medicamento: med.medicamento.trim(),
+          separado: alt.separado,
+        });
+      }
+      const alteracoes = [...porChave.values()];
+      const quemSeparou = CONFIG.nomeQuemCuida;
+      const atualizadoEm = `${hojeBR} ${hora}`;
+      const linhasGravar = alteracoes
+        .filter((a) => a.separado)
+        .map((a) => [
+          isoParaBR(a.dataISO),
+          a.medicamento,
+          "sim",
+          quemSeparou,
+          atualizadoEm,
+        ]);
+      const linhasApagar = alteracoes
+        .filter((a) => !a.separado)
+        .map((a) => [isoParaBR(a.dataISO), a.medicamento]);
+      const marcadas = linhasGravar.length;
+      const desmarcadas = linhasApagar.length;
+      const detalhe =
+        marcadas > 0 && desmarcadas > 0
+          ? `Separação: ${marcadas} marcaç${marcadas === 1 ? "ão" : "ões"} e ${desmarcadas} desmarcaç${desmarcadas === 1 ? "ão" : "ões"}`
+          : marcadas > 0
+            ? `Separação: ${marcadas} medicamento${marcadas === 1 ? "" : "s"} separado${marcadas === 1 ? "" : "s"}`
+            : `Separação: ${desmarcadas} desmarcaç${desmarcadas === 1 ? "ão" : "ões"}`;
+      return criarOperacao(
+        ctx,
+        "separacao-medicamento",
+        detalhe,
+        (operacaoId) =>
+          [
+            `Atualize a aba Separações da planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            ``,
+            `1. Leia "Separações!A1:E1000" e confira o cabeçalho: Data, Medicamento, Separado, Quem separou, Atualizado em. Se a aba não existir ou o cabeçalho for outro, NÃO crie nem altere nada: chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `2. MARCAR (criar ou atualizar a linha de cada par Data+Medicamento, comparando a Data como dd/mm/aaaa e o Medicamento sem diferenciar maiúsculas): ${JSON.stringify(linhasGravar)} — cada item é a linha completa (Data, Medicamento, Separado, Quem separou, Atualizado em). Se já existir linha do par, escreva por cima dela (spreadsheets values update, range "Separações!A{R}:E{R}", valueInputOption "RAW"); se não existir, escreva na primeira linha totalmente vazia. Nunca duplique o par.`,
+            `3. DESMARCAR (apagar o registro de cada par Data+Medicamento): ${JSON.stringify(linhasApagar)} — limpe o conteúdo A:E de cada linha existente do par (values update com células vazias ou clear do range); linha que não existe já está desmarcada, não faça nada.`,
+            `4. LIMPEZA: apague (limpe o conteúdo A:E) toda linha cuja Data seja anterior a ${limiteBR} (7 dias atrás) — só os registros dos últimos 7 dias ficam guardados. Datas de hoje em diante nunca são apagadas nesta limpeza. Não toque em nenhuma outra aba nem em linhas dentro do período que não estejam nos passos 2 e 3.`,
+            `5. Leia "Separações!A1:E1000" de volta e confira: cada par marcado com Separado "sim", nenhum par desmarcado presente e nenhum registro anterior a ${limiteBR}. Se algo falhar, chame registrarFalhaOperacao com operacaoId ${operacaoId} e o erro, e pare.`,
+            `6. Dando certo, releia a planilha inteira depois da escrita e chame salvarSnapshot incluindo operacaoId: ${operacaoId} e a lista separacoes com as linhas relidas da aba Separações.`,
+            ``,
+            instrucoesLeitura(),
+          ].join("\n"),
+        {
+          verificacao: { tipo: "separacao-lote", alteracoes, limiteISO },
+        },
       );
     },
   }),

@@ -288,6 +288,56 @@ function ficaComQuemToma(med: Medicacao | undefined): boolean {
   return med?.ficaComQuemToma.trim().toLowerCase() === "sim";
 }
 
+// Separações (2.3.0): as marcações da tela Separar medicamentos moram
+// na aba Separações da planilha (só os últimos 7 dias ficam guardados;
+// cada gravação apaga o que passou disso). Quem entra na separação de
+// um dia: ativo, sem "fica com quem toma", diário todo dia e semanal
+// só no dia da semana dele — a mesma regra da tela Separar. A tela
+// Hoje dos dois lados usa isto para mostrar até que dia há remédio
+// separado completo e avisar quando amanhã ainda não está separado.
+function medicamentosParaSeparar(dados: Snapshot, data: Date): Medicacao[] {
+  return dados.medicacoes.filter((med) => {
+    if (med.status.trim().toLowerCase() !== "ativo") return false;
+    if (ficaComQuemToma(med)) return false;
+    if (!/\d{1,2}:\d{2}/.test(med.horarios)) return false;
+    const frequencia = med.frequencia.trim().toLowerCase();
+    if (frequencia.startsWith("di")) return true;
+    if (!frequencia.startsWith("sem")) return false;
+    const texto = med.horarios.toLowerCase();
+    const dia = DIAS_SEMANA.findIndex(
+      (d) => texto.includes(d) || texto.includes(d.replace("ç", "c")),
+    );
+    return dia === data.getDay();
+  });
+}
+
+function separacaoDoDia(
+  dados: Snapshot,
+  data: Date,
+): { total: number; feitos: number; completo: boolean } | null {
+  // Retrato antigo, ainda sem a aba Separações: sem indicativo nem
+  // aviso até a releitura trazer a aba (nada de aviso falso).
+  if (!dados.separacoes) return null;
+  const esperados = medicamentosParaSeparar(dados, data);
+  const marcados = new Set(
+    dados.separacoes
+      .filter((l) => {
+        if (l.separado.trim().toLowerCase() !== "sim") return false;
+        const d = parseDataBR(l.data);
+        return d !== null && diasEntre(data, d) === 0;
+      })
+      .map((l) => l.medicamento.trim().toLowerCase()),
+  );
+  const feitos = esperados.filter((med) =>
+    marcados.has(med.medicamento.trim().toLowerCase()),
+  ).length;
+  return {
+    total: esperados.length,
+    feitos,
+    completo: esperados.length > 0 && feitos === esperados.length,
+  };
+}
+
 // Tag de frequência com inicial maiúscula: "Diária"/"Semanal" (na
 // planilha fica minúsculo, como nas linhas existentes).
 function rotuloFrequencia(med: Medicacao): string {
@@ -752,6 +802,7 @@ export function App() {
       JSON.stringify(x.infusao),
       JSON.stringify(x.exames),
       JSON.stringify(x.dados?.confirmacoes ?? []),
+      JSON.stringify(x.dados?.separacoes ?? []),
       JSON.stringify(x.dados?.config ?? []),
     ].join("|");
   const armarAcompanhamento = () => {
@@ -1174,7 +1225,10 @@ export function App() {
           />
         )}
         {dados && QUEM_CUIDA && aba === "separar" && (
-          <SepararMedicamentos dados={dados} />
+          <SepararMedicamentos
+            dados={dados}
+            acompanharOperacao={acompanharOperacao}
+          />
         )}
         {dados && QUEM_CUIDA && aba === "medicamentos" && (
           <MedicamentosCadastrados
@@ -1434,8 +1488,71 @@ function Hoje({
       return proximo;
     });
 
+  // Separação das caixinhas (2.3.0, aba Separações da planilha): até
+  // que dia, a partir de hoje sem buraco, o remédio já está separado
+  // completo — e aviso visível nos dois lados quando amanhã ainda não
+  // está separado completo.
+  const separacaoAmanha = separacaoDoDia(dados, somarDias(agora.data, 1));
+  let separadoAteDeslocamento = -1;
+  if (separacaoAmanha) {
+    for (let desloc = 0; desloc <= 30; desloc++) {
+      const dia = separacaoDoDia(dados, somarDias(agora.data, desloc));
+      if (!dia?.completo) break;
+      separadoAteDeslocamento = desloc;
+    }
+  }
+  const rotuloDiaSeparacao = (desloc: number) => {
+    const data = somarDias(agora.data, desloc);
+    const diaMes = new Intl.DateTimeFormat("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+    }).format(data);
+    if (desloc === 0) return `hoje (${diaMes})`;
+    if (desloc === 1) return `amanhã (${diaMes})`;
+    return `${DIAS_SEMANA[data.getDay()]} (${diaMes})`;
+  };
+
   return (
     <div className="space-y-4">
+      {separacaoAmanha && separacaoAmanha.total > 0 && (
+        <section
+          aria-label="Remédio separado"
+          className={`rounded-[var(--radius)] p-5 ${
+            separacaoAmanha.completo
+              ? "bg-white"
+              : "bg-[#fde8e8] ring-1 ring-[#f0b4b4]"
+          }`}
+        >
+          <p className="font-bold">
+            🧺{" "}
+            {separadoAteDeslocamento >= 0
+              ? `Remédio separado até ${rotuloDiaSeparacao(separadoAteDeslocamento)} — ${separadoAteDeslocamento + 1} dia${separadoAteDeslocamento === 0 ? "" : "s"} a partir de hoje.`
+              : separacaoAmanha.completo
+                ? "Amanhã já está separado; hoje ainda não está completo."
+                : "Ainda não há dia com o remédio separado completo."}
+          </p>
+          {!separacaoAmanha.completo && (
+            <>
+              <p className="mt-1 font-bold text-[#a33b3b]" aria-live="polite">
+                ⚠️ Amanhã o remédio ainda não está separado
+                {separacaoAmanha.feitos > 0
+                  ? ` — faltam ${separacaoAmanha.total - separacaoAmanha.feitos} de ${separacaoAmanha.total} medicamentos`
+                  : ""}
+                .
+              </p>
+              {QUEM_CUIDA && (
+                <button
+                  type="button"
+                  onClick={() => irPara("separar")}
+                  className="mt-2 rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)]"
+                >
+                  Separar agora
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
       {/* Avisos logo depois da linha da cruz e do Atualizar, agrupados
           por tipo em ordem fixa, recolhidos com a contagem (1.2.4). */}
       {totalAvisos > 0 && (
@@ -3554,7 +3671,8 @@ function MedicamentosCadastrados({
   );
 }
 
-// ---- Separar medicamentos (2.0.0, só quem cuida; vários dias na 2.2.0) ----
+// ---- Separar medicamentos (2.0.0, só quem cuida; vários dias na 2.2.0;
+// marcações na planilha na 2.3.0) ----
 // Quem cuida separa os medicamentos nas caixinhas de cada horário,
 // pegando um medicamento por vez e distribuindo nos horários dele —
 // por isso a lista é por medicamento, ordenada por mais horários
@@ -3569,42 +3687,14 @@ function MedicamentosCadastrados({
 // coluna R) NÃO entra nesta tela. À direita de cada bloco, um
 // checkbox por dia selecionado em que o medicamento entra — no
 // semanal, só o checkbox do dia dele. Marcar todos os dias risca o
-// medicamento, sem sumir da lista; as marcações ficam guardadas por
-// data + medicamento neste aparelho, e o progresso conta as
-// marcações possíveis (medicamento × dia).
-const SEPARADOS_PREFIXO = "medicacoes-separados-";
-
-function lerSeparados(dataISO: string): string[] {
-  try {
-    const bruto = window.localStorage.getItem(SEPARADOS_PREFIXO + dataISO);
-    const lista = bruto ? (JSON.parse(bruto) as unknown) : [];
-    return Array.isArray(lista)
-      ? lista.filter((x): x is string => typeof x === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function guardarSeparados(dataISO: string, chaves: string[]) {
-  try {
-    window.localStorage.setItem(
-      SEPARADOS_PREFIXO + dataISO,
-      JSON.stringify(chaves),
-    );
-    // Limpeza leve: marcação de mais de 14 dias atrás não serve mais.
-    const limite = new Date();
-    limite.setDate(limite.getDate() - 14);
-    for (let i = window.localStorage.length - 1; i >= 0; i--) {
-      const chave = window.localStorage.key(i);
-      if (!chave?.startsWith(SEPARADOS_PREFIXO)) continue;
-      const data = parseDataISO(chave.slice(SEPARADOS_PREFIXO.length));
-      if (data && data < limite) window.localStorage.removeItem(chave);
-    }
-  } catch {
-    // sem armazenamento, a marcação vale só enquanto a tela está aberta
-  }
-}
+// medicamento, sem sumir da lista; o progresso conta as marcações
+// possíveis (medicamento × dia). As marcações moram na aba Separações
+// da planilha (2.3.0) — marcar grava o registro do dia+medicamento,
+// desmarcar apaga, e cada gravação apaga os registros com data
+// anterior a 7 dias atrás. A tela junta as marcações de alguns
+// segundos e grava de uma vez; até a releitura confirmar, o checkbox
+// mostra a marcação feita aqui. É desta aba que a tela Hoje dos dois
+// lados lê até que dia há remédio separado e o aviso de amanhã.
 
 interface DiaSeparar {
   deslocamento: number;
@@ -3625,7 +3715,13 @@ interface ItemSeparar {
   dias: DiaSeparar[];
 }
 
-function SepararMedicamentos({ dados }: { dados: Snapshot }) {
+function SepararMedicamentos({
+  dados,
+  acompanharOperacao,
+}: {
+  dados: Snapshot;
+  acompanharOperacao: () => void;
+}) {
   const agora = agoraSP();
   // Janela de dias mostrada; "Mostrar mais dias" estende sem limite.
   const [quantidadeDias, setQuantidadeDias] = useState(7);
@@ -3707,25 +3803,94 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
     );
   }, [dados, diasSelecionados]);
 
-  const [separadosPorData, setSeparadosPorData] = useState<
-    Record<string, string[]>
+  // Marcações como estão na planilha (aba Separações do retrato).
+  const separadosPlanilha = useMemo(() => {
+    const conjunto = new Set<string>();
+    for (const linha of dados.separacoes ?? []) {
+      if (linha.separado.trim().toLowerCase() !== "sim") continue;
+      const data = parseDataBR(linha.data);
+      if (!data) continue;
+      conjunto.add(
+        `${paraISO(data)}|${linha.medicamento.trim().toLowerCase()}`,
+      );
+    }
+    return conjunto;
+  }, [dados]);
+  // Alterações feitas aqui ainda não confirmadas na releitura: o
+  // checkbox mostra a marcação na hora e a gravação vai em lote,
+  // poucos segundos depois da última marcação.
+  const [alteracoesLocais, setAlteracoesLocais] = useState<
+    Record<string, boolean>
   >({});
-  const estaSeparado = (dataISO: string, chave: string) =>
-    (separadosPorData[dataISO] ?? lerSeparados(dataISO)).includes(chave);
-  const alternarSeparado = (dataISO: string, chave: string) => {
-    const atuais = separadosPorData[dataISO] ?? lerSeparados(dataISO);
-    const novos = atuais.includes(chave)
-      ? atuais.filter((c) => c !== chave)
-      : [...atuais, chave];
-    guardarSeparados(dataISO, novos);
-    setSeparadosPorData((atual) => ({ ...atual, [dataISO]: novos }));
+  const [aguardandoGravacao, setAguardandoGravacao] = useState(0);
+  const [erroGravacao, setErroGravacao] = useState<string | null>(null);
+  const pendentesRef = useRef(
+    new Map<string, { data: string; medicamento: string; separado: boolean }>(),
+  );
+  const temporizadorRef = useRef<number | undefined>(undefined);
+  const gravar = useMutation({
+    meta: { skipAutoInvalidate: true },
+    mutationFn: (
+      alteracoes: { data: string; medicamento: string; separado: boolean }[],
+    ) => api.registrarSeparacoes({ alteracoes }),
+    onSuccess: (_resultado, alteracoes) => {
+      for (const alt of alteracoes) {
+        const chave = `${alt.data}|${alt.medicamento.trim().toLowerCase()}`;
+        // Só sai da fila o que não foi mexido de novo enquanto gravava.
+        if (pendentesRef.current.get(chave)?.separado === alt.separado) {
+          pendentesRef.current.delete(chave);
+        }
+      }
+      setAguardandoGravacao(pendentesRef.current.size);
+      setErroGravacao(null);
+      acompanharOperacao();
+    },
+    onError: (erro) => {
+      // As marcações continuam na tela e na fila: a próxima marcação
+      // (ou tocar de novo no checkbox) tenta gravar tudo outra vez.
+      setErroGravacao(
+        erro instanceof Error
+          ? erro.message
+          : "Não consegui gravar as marcações na planilha.",
+      );
+    },
+  });
+  const agendarGravacao = () => {
+    window.clearTimeout(temporizadorRef.current);
+    temporizadorRef.current = window.setTimeout(() => {
+      const alteracoes = [...pendentesRef.current.values()];
+      if (alteracoes.length > 0 && !gravar.isPending) {
+        gravar.mutate(alteracoes);
+      }
+    }, 4000);
+  };
+  useEffect(
+    () => () => window.clearTimeout(temporizadorRef.current),
+    [],
+  );
+  const estaSeparado = (dataISO: string, medicamento: string) => {
+    const chave = `${dataISO}|${medicamento.trim().toLowerCase()}`;
+    return alteracoesLocais[chave] ?? separadosPlanilha.has(chave);
+  };
+  const alternarSeparado = (dataISO: string, medicamento: string) => {
+    const chave = `${dataISO}|${medicamento.trim().toLowerCase()}`;
+    const novoValor = !estaSeparado(dataISO, medicamento);
+    setAlteracoesLocais((atual) => ({ ...atual, [chave]: novoValor }));
+    pendentesRef.current.set(chave, {
+      data: dataISO,
+      medicamento,
+      separado: novoValor,
+    });
+    setAguardandoGravacao(pendentesRef.current.size);
+    setErroGravacao(null);
+    agendarGravacao();
   };
   // Progresso pelas marcações possíveis: medicamento × dia em que ele
   // entra (diário conta em cada dia selecionado; semanal, só no dele).
   const totalPossivel = itens.reduce((soma, i) => soma + i.dias.length, 0);
   const totalFeito = itens.reduce(
     (soma, i) =>
-      soma + i.dias.filter((d) => estaSeparado(d.iso, i.chave)).length,
+      soma + i.dias.filter((d) => estaSeparado(d.iso, i.med.medicamento)).length,
     0,
   );
   const semanais = itens.filter((i) => i.semanal);
@@ -3772,7 +3937,8 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
             <p>
               Selecione <strong>quantos dias quiser</strong> de uma vez
               (hoje já vem selecionado; “Mostrar mais dias” estende a
-              janela sem limite). A lista é por medicamento —{" "}
+              janela sem limite e “Mostrar menos dias” volta para a
+              semana atual). A lista é por medicamento —{" "}
               <strong>mais horários primeiro</strong>, e no empate o
               horário mais cedo primeiro — para pegar um medicamento uma
               vez só e já distribuir nas caixinhas de todos os dias
@@ -3791,9 +3957,14 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
             </p>
             <p>
               Marcar todos os dias risca o medicamento, sem sumir da
-              lista. As marcações ficam guardadas por data neste
-              aparelho, e o progresso conta as marcações possíveis
-              (medicamento × dia).
+              lista. As marcações são gravadas na{" "}
+              <strong>planilha</strong> (aba Separações, poucos segundos
+              depois da última marcação; desmarcar apaga o registro) e
+              só os <strong>últimos 7 dias</strong> ficam guardados. O
+              progresso conta as marcações possíveis (medicamento ×
+              dia), e a tela <strong>Hoje dos dois lados</strong>{" "}
+              mostra até que dia há remédio separado, com aviso quando
+              amanhã ainda não está separado.
             </p>
             <p>
               As tags <strong>Controlado</strong> e <strong>SUS</strong>{" "}
@@ -3856,6 +4027,21 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
           >
             + Mostrar mais dias
           </button>
+          {quantidadeDias > 7 && (
+            <button
+              type="button"
+              onClick={() => {
+                const novaQuantidade = Math.max(7, quantidadeDias - 7);
+                setQuantidadeDias(novaQuantidade);
+                setSelecionados((atual) =>
+                  atual.filter((d) => d < novaQuantidade),
+                );
+              }}
+              className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold text-[var(--dim)]"
+            >
+              − Mostrar menos dias
+            </button>
+          )}
           {!(selecionados.length === 1 && selecionados[0] === 0) && (
             <button
               type="button"
@@ -3876,6 +4062,19 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                   totalFeito === totalPossivel ? " — tudo separado ✅" : ""
                 }`}
         </p>
+        {(aguardandoGravacao > 0 || gravar.isPending) && !erroGravacao && (
+          <p className="mt-2 text-sm font-semibold text-[var(--dim)]" aria-live="polite">
+            {gravar.isPending
+              ? "⏳ Gravando as marcações na planilha…"
+              : `⏳ ${aguardandoGravacao} marcaç${aguardandoGravacao === 1 ? "ão" : "ões"} aguardando gravar na planilha…`}
+          </p>
+        )}
+        {erroGravacao && (
+          <p className="mt-2 text-sm font-bold text-[#a33b3b]" aria-live="polite">
+            ⚠️ {erroGravacao} As marcações continuam aqui na tela; toque em
+            um checkbox para tentar gravar de novo.
+          </p>
+        )}
         {totalPossivel > 0 && (
           <div
             className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--bg)]"
@@ -3915,7 +4114,7 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
 
       {itens.map((item) => {
         const feitos = item.dias.filter((d) =>
-          estaSeparado(d.iso, item.chave),
+          estaSeparado(d.iso, item.med.medicamento),
         ).length;
         const completo = feitos === item.dias.length && item.dias.length > 0;
         const cp = numeroPt(item.med.cpPorDose);
@@ -4003,7 +4202,7 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                 aria-label={`Dias para separar ${item.med.medicamento}`}
               >
                 {item.dias.map((dia) => {
-                  const marcado = estaSeparado(dia.iso, item.chave);
+                  const marcado = estaSeparado(dia.iso, item.med.medicamento);
                   const rotulo = rotuloCheckbox(dia);
                   return (
                     <label
@@ -4019,7 +4218,7 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                       <input
                         type="checkbox"
                         checked={marcado}
-                        onChange={() => alternarSeparado(dia.iso, item.chave)}
+                        onChange={() => alternarSeparado(dia.iso, item.med.medicamento)}
                         aria-label={`Marcar ${item.med.medicamento} como separado ${nomeDiaLongo(dia)}`}
                         className="h-6 w-6 shrink-0 accent-[var(--accent-strong)]"
                       />
@@ -8082,7 +8281,11 @@ function Sobre({
             checkbox por dia selecionado à direita de cada bloco
             (semanais só aparecem quando o dia deles está selecionado,
             com o bloco destacado em azul-céu e só o checkbox desse
-            dia) e marcações guardadas por data. Nas duas
+            dia), com as marcações gravadas na aba Separações da
+            planilha (desmarcar apaga o registro; só os últimos 7 dias
+            ficam guardados). A tela Hoje dos dois lados mostra até que
+            dia há remédio separado completo e avisa, nos dois lados,
+            quando amanhã ainda não está separado. Nas duas
             telas, medicamento controlado ganha a tag Controlado,
             medicamento do SUS ganha a tag SUS, e quem
             está nos avisos de receita por vencer ou sem receita vigente
