@@ -399,10 +399,10 @@ function abaGuardada(): { aba: Aba; scrollY: number; restaurada: boolean } {
         scrollY?: number;
         ts?: number;
       };
-      // Configurações (e a tela de medicamentos cadastrados, acessível
-      // dela) só existem para quem cuida: aba guardada de outra
-      // instalação (quem toma) nunca restaura para elas. "administracao"
-      // é o nome antigo das Configurações (antes da 1.6.0).
+      // Medicações e Configurações só existem para quem cuida: aba
+      // guardada de outra instalação (quem toma) nunca restaura para
+      // elas. "administracao" é o nome antigo das Configurações
+      // (antes da 1.6.0).
       if (salvo.aba === "administracao") salvo.aba = "configuracoes";
       const abas: Aba[] = QUEM_CUIDA
         ? [
@@ -736,18 +736,31 @@ export function App() {
           ))}
         </nav>
 
-        {/* Configurações: área só de quem cuida (notificação,
-            lembretes e a tela de medicamentos cadastrados). Fora da
-            barra de abas para o menu ficar igual nos dois lados; quem
-            toma nem vê o botão. */}
+        {/* Medicações e Configurações: menus só de quem cuida, lado a
+            lado, fora da barra de abas para o menu ficar igual nos
+            dois lados; quem toma nem vê os botões. A listagem de
+            medicamentos é menu próprio (Medicações), não fica dentro
+            das Configurações. */}
         {QUEM_CUIDA && (
-          <div className="mb-3 flex justify-end">
+          <div className="mb-3 flex flex-wrap justify-end gap-2">
             <button
               type="button"
-              aria-pressed={aba === "configuracoes" || aba === "medicamentos"}
+              aria-pressed={aba === "medicamentos"}
+              onClick={() => setAba("medicamentos")}
+              className={`rounded-full px-4 py-1.5 text-sm font-bold ${
+                aba === "medicamentos"
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "bg-white text-[var(--dim)]"
+              }`}
+            >
+              💊 Medicações
+            </button>
+            <button
+              type="button"
+              aria-pressed={aba === "configuracoes"}
               onClick={() => setAba("configuracoes")}
               className={`rounded-full px-4 py-1.5 text-sm font-bold ${
-                aba === "configuracoes" || aba === "medicamentos"
+                aba === "configuracoes"
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
                   : "bg-white text-[var(--dim)]"
               }`}
@@ -901,11 +914,10 @@ export function App() {
             dados={dados}
             operacoes={operacoes}
             acompanharOperacao={acompanharOperacao}
-            irPara={setAba}
           />
         )}
         {dados && QUEM_CUIDA && aba === "medicamentos" && (
-          <MedicamentosCadastrados dados={dados} irPara={setAba} />
+          <MedicamentosCadastrados dados={dados} />
         )}
 
         <footer className="pt-8 pb-safe text-center">
@@ -1789,12 +1801,10 @@ function Configuracoes({
   dados,
   operacoes,
   acompanharOperacao,
-  irPara,
 }: {
   dados: Snapshot;
   operacoes: Dados["operacoes"];
   acompanharOperacao: () => void;
-  irPara: (aba: Aba) => void;
 }) {
   const agora = agoraSP();
   const [erro, setErro] = useState("");
@@ -1944,22 +1954,6 @@ function Configuracoes({
     <div className="space-y-4">
       <section aria-label="Configurações" className="rounded-[var(--radius)] bg-white p-5">
         <h2 className="text-lg font-bold">⚙️ Configurações</h2>
-        <button
-          type="button"
-          onClick={() => irPara("medicamentos")}
-          className="mt-4 flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--bg)] px-4 py-3 text-left"
-        >
-          <span>
-            <span className="block font-bold">💊 Medicamentos cadastrados</span>
-            <span className="mt-0.5 block text-sm text-[var(--dim)]">
-              Dose, cp por dose, intervalo, horário de início e horários de
-              cada medicamento.
-            </span>
-          </span>
-          <span aria-hidden="true" className="text-xl font-bold text-[var(--dim)]">
-            ›
-          </span>
-        </button>
         <div className="mt-4 flex items-start justify-between gap-4">
           <div>
             <p className="font-semibold">Notificação de confirmação</p>
@@ -2175,10 +2169,11 @@ function Configuracoes({
   );
 }
 
-// ---- Medicamentos cadastrados (1.6.0, só quem cuida) ----
-// Listagem do cadastro (aba Medicações da planilha), acessível das
-// Configurações: dose, cp por dose, intervalo, horário de início e
-// horários de cada medicamento. Intervalo e horário de início ainda
+// ---- Medicações (1.6.0 como tela dentro das Configurações; menu
+// próprio ao lado das Configurações na 1.6.1, só quem cuida) ----
+// Listagem do cadastro (aba Medicações da planilha): dose, cp por
+// dose, intervalo, horário de início e horários de cada medicamento.
+// Intervalo e horário de início ainda
 // não são colunas da planilha: são derivados dos horários para
 // exibição — o início é o primeiro horário do dia e o intervalo é a
 // diferença entre os horários quando ela é regular; sem diferença
@@ -2242,13 +2237,7 @@ function derivarHorarios(med: Medicacao): HorariosDerivados {
   };
 }
 
-function MedicamentosCadastrados({
-  dados,
-  irPara,
-}: {
-  dados: Snapshot;
-  irPara: (aba: Aba) => void;
-}) {
+function MedicamentosCadastrados({ dados }: { dados: Snapshot }) {
   const meds = dados.medicacoes;
   const ativos = meds.filter(
     (m) => m.status.trim().toLowerCase() === "ativo",
@@ -2264,19 +2253,12 @@ function MedicamentosCadastrados({
   return (
     <div className="space-y-4">
       <section
-        aria-label="Medicamentos cadastrados"
+        aria-label="Medicações"
         className="rounded-[var(--radius)] bg-white p-5"
       >
-        <button
-          type="button"
-          onClick={() => irPara("configuracoes")}
-          className="rounded-full bg-[var(--bg)] px-3 py-1 text-sm font-bold text-[var(--accent-strong)]"
-        >
-          ← Configurações
-        </button>
-        <div className="mt-3 flex items-center gap-2">
-          <h2 className="text-lg font-bold">💊 Medicamentos cadastrados</h2>
-          <BotaoInfo titulo="Medicamentos cadastrados">
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-bold">💊 Medicações</h2>
+          <BotaoInfo titulo="Medicações">
             <p>
               Esta listagem mostra o cadastro como está na planilha: dose,
               cp por dose e horários. O <strong>horário de início</strong>{" "}
@@ -6383,10 +6365,10 @@ function Sobre({
             todas as alterações de uma vez na planilha, valendo pros dois lados. Se o serviço estiver
             ligado e o bloco tiver aviso a quem cuida, a falta de confirmação gera aviso
             para quem cuida aqui no Muse — sem e-mail. A pausa de quem toma vence a
-            configuração: pausado, nenhum lembrete ou aviso sai. Nas Configurações
-            também fica a listagem dos medicamentos cadastrados — dose, cp por
-            dose, intervalo, horário de início e horários — por enquanto somente
-            leitura.
+            configuração: pausado, nenhum lembrete ou aviso sai. No menu
+            Medicações, ao lado das Configurações, fica a listagem dos
+            medicamentos cadastrados — dose, cp por dose, intervalo, horário
+            de início e horários — por enquanto somente leitura.
           </p>
           <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e

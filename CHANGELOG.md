@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.1 — 20/12/2026
+
+- Listagem de medicamentos vira menu próprio "Medicações", ao lado de
+  Configurações, só para quem cuida. Código: 06fe20ab.
+
 ## 1.6.0 — 20/12/2026
 
 - Administração vira Configurações. Nova tela somente leitura

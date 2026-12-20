@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.6.0
+# Código-fonte de referência da tela — skill 1.6.1
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -55,20 +55,21 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     quem toma; quem avisa a falta de confirmação é a conferência de
     quem cuida, só nos blocos com aviso ligado e com o serviço de
     notificação ligado.
-  - Medicamentos cadastrados (1.6.0, só quem cuida, acessível das
-    Configurações — área renomeada de Administração na 1.6.0):
-    listagem somente leitura do cadastro com dose, cp por dose,
-    intervalo, horário de início e horários. Intervalo e horário de
-    início ainda não são colunas da planilha: são derivados dos
-    horários para exibição (início = primeiro horário; intervalo =
-    diferença quando regular, senão "irregular"; semanal mostra o
-    dia). Cadastrar, editar horários e ativar/desativar entram na
-    moldagem seguinte desta tela.
+  - Medicações (1.6.0 como tela dentro das Configurações — área
+    renomeada de Administração na 1.6.0; menu próprio chamado
+    Medicações, ao lado do botão Configurações, na 1.6.1; só quem
+    cuida): listagem somente leitura do cadastro com dose, cp por
+    dose, intervalo, horário de início e horários. Intervalo e
+    horário de início ainda não são colunas da planilha: são
+    derivados dos horários para exibição (início = primeiro horário;
+    intervalo = diferença quando regular, senão "irregular"; semanal
+    mostra o dia). Cadastrar, editar horários e ativar/desativar
+    entram na moldagem seguinte desta tela.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `aad5ee5f`
+## Código de conferência do fonte: `06fe20ab`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,
