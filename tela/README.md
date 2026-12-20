@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 1.5.1
+# Código-fonte de referência da tela — skill 1.6.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -31,11 +31,11 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     antes de registrar) gravada na aba Confirmações da planilha
     (esquema v3.1); é esse registro que a notificação de quem cuida
     confere — aviso no Muse de quem cuida, sem e-mail.
-  - Administração só para quem cuida (quem toma não vê o botão e o
+  - Configurações só para quem cuida (quem toma não vê o botão e o
     servidor recusa): liga/desliga a notificação de confirmação
     gravando sim/não na chave "notificação de confirmação ativa" da
     Config, confirmado pela releitura.
-  - Lembretes e confirmações configuráveis na Administração (1.5.0):
+  - Lembretes e confirmações configuráveis nas Configurações (1.5.0):
     uma linha por bloco do cadastro com interruptores de lembrete,
     confirmação e avisar quem cuida, gravando sim/não nas chaves
     "bloco HH:MM lembrete", "bloco HH:MM confirmação" e
@@ -49,17 +49,26 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     blocos das 08:00 e das 14:00. Bloco sem confirmação configurada
     não pede confirmação na tela Hoje. A pausa de quem toma vence a
     configuração: a rotina dela grava sim/não na chave
-    "lembretes pausados por quem toma" e a Administração só mostra
+    "lembretes pausados por quem toma" e as Configurações só mostram
     esse estado. Quem executa o lembrete ("Tomei"/"Ainda não", com
     retorno no tempo configurado até o teto) é a rotina do Muse de
     quem toma; quem avisa a falta de confirmação é a conferência de
     quem cuida, só nos blocos com aviso ligado e com o serviço de
     notificação ligado.
+  - Medicamentos cadastrados (1.6.0, só quem cuida, acessível das
+    Configurações — área renomeada de Administração na 1.6.0):
+    listagem somente leitura do cadastro com dose, cp por dose,
+    intervalo, horário de início e horários. Intervalo e horário de
+    início ainda não são colunas da planilha: são derivados dos
+    horários para exibição (início = primeiro horário; intervalo =
+    diferença quando regular, senão "irregular"; semanal mostra o
+    dia). Cadastrar, editar horários e ativar/desativar entram na
+    moldagem seguinte desta tela.
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `8492b18f`
+## Código de conferência do fonte: `aad5ee5f`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

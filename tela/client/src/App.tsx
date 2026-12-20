@@ -14,7 +14,14 @@ type Snapshot = NonNullable<Dados["dados"]>;
 type Infusao = Dados["infusao"];
 type Exame = Dados["exames"][number];
 type Medicacao = Snapshot["medicacoes"][number];
-type Aba = "hoje" | "estoque" | "receitas" | "exames" | "lista" | "administracao";
+type Aba =
+  | "hoje"
+  | "estoque"
+  | "receitas"
+  | "exames"
+  | "lista"
+  | "configuracoes"
+  | "medicamentos";
 
 // Papel, versão, código de conferência do fonte, título e nomes vêm da
 // configuração da instalação (server/src/config-publica.ts) — este é o
@@ -392,10 +399,21 @@ function abaGuardada(): { aba: Aba; scrollY: number; restaurada: boolean } {
         scrollY?: number;
         ts?: number;
       };
-      // Administração só existe para quem cuida: aba guardada de outra
-      // instalação (quem toma) nunca restaura para ela.
+      // Configurações (e a tela de medicamentos cadastrados, acessível
+      // dela) só existem para quem cuida: aba guardada de outra
+      // instalação (quem toma) nunca restaura para elas. "administracao"
+      // é o nome antigo das Configurações (antes da 1.6.0).
+      if (salvo.aba === "administracao") salvo.aba = "configuracoes";
       const abas: Aba[] = QUEM_CUIDA
-        ? ["hoje", "estoque", "receitas", "exames", "lista", "administracao"]
+        ? [
+            "hoje",
+            "estoque",
+            "receitas",
+            "exames",
+            "lista",
+            "configuracoes",
+            "medicamentos",
+          ]
         : ["hoje", "estoque", "receitas", "exames", "lista"];
       if (
         salvo.aba &&
@@ -718,22 +736,23 @@ export function App() {
           ))}
         </nav>
 
-        {/* Administração: área só de quem cuida (liga/desliga a
-            notificação de confirmação). Fora da barra de abas para o
-            menu ficar igual nos dois lados; quem toma nem vê o botão. */}
+        {/* Configurações: área só de quem cuida (notificação,
+            lembretes e a tela de medicamentos cadastrados). Fora da
+            barra de abas para o menu ficar igual nos dois lados; quem
+            toma nem vê o botão. */}
         {QUEM_CUIDA && (
           <div className="mb-3 flex justify-end">
             <button
               type="button"
-              aria-pressed={aba === "administracao"}
-              onClick={() => setAba("administracao")}
+              aria-pressed={aba === "configuracoes" || aba === "medicamentos"}
+              onClick={() => setAba("configuracoes")}
               className={`rounded-full px-4 py-1.5 text-sm font-bold ${
-                aba === "administracao"
+                aba === "configuracoes" || aba === "medicamentos"
                   ? "bg-[var(--accent)] text-[var(--on-accent)]"
                   : "bg-white text-[var(--dim)]"
               }`}
             >
-              ⚙️ Administração
+              ⚙️ Configurações
             </button>
           </div>
         )}
@@ -877,12 +896,16 @@ export function App() {
             infusao={exibido?.infusao ?? { config: null, historico: [] }}
           />
         )}
-        {dados && QUEM_CUIDA && aba === "administracao" && (
-          <Administracao
+        {dados && QUEM_CUIDA && aba === "configuracoes" && (
+          <Configuracoes
             dados={dados}
             operacoes={operacoes}
             acompanharOperacao={acompanharOperacao}
+            irPara={setAba}
           />
+        )}
+        {dados && QUEM_CUIDA && aba === "medicamentos" && (
+          <MedicamentosCadastrados dados={dados} irPara={setAba} />
         )}
 
         <footer className="pt-8 pb-safe text-center">
@@ -1631,7 +1654,7 @@ function ConfirmarBloco({
 // blocos; confirmação ligada, menos no bloco das 07:00; avisar quem
 // cuida só nos blocos das 08:00 e das 14:00; aviso após 90 minutos sem
 // confirmação, retorno do "ainda não" em 10 minutos, no máximo 3
-// retornos por bloco. Na Administração, mexer é edição local e o
+// retornos por bloco. Nas Configurações, mexer é edição local e o
 // botão "Salvar e aplicar" grava todas as chaves de uma vez (1.5.1).
 // A pausa de quem toma ("lembretes pausados por quem toma")
 // vence qualquer configuração e só é mostrada aqui, nunca mudada.
@@ -1738,8 +1761,9 @@ function Interruptor({
   );
 }
 
-// ---- Administração (1.4.0 + lembretes configuráveis 1.5.0, só quem
-// cuida; edição local + salvar de uma vez na 1.5.1) ----
+// ---- Configurações (1.4.0 como Administração + lembretes
+// configuráveis 1.5.0, só quem cuida; edição local + salvar de uma
+// vez na 1.5.1; renomeada para Configurações na 1.6.0) ----
 // Liga/desliga o serviço de notificação de confirmação e configura,
 // por bloco, lembrete, confirmação e aviso a quem cuida, gravando na
 // Config da planilha. Quem toma não vê esta área (nem o botão), e o
@@ -1753,7 +1777,7 @@ function Interruptor({
 // ligar não funcionava. Agora o interruptor responde na hora, e o
 // botão "Salvar e aplicar" grava todas as alterações de uma vez; só
 // conta como salvo com a releitura confirmando cada chave.
-interface EdicaoAdministracao {
+interface EdicaoConfiguracoes {
   notificacaoAtiva: boolean;
   blocos: ConfigBloco[];
   avisoAposMinutos: number;
@@ -1761,14 +1785,16 @@ interface EdicaoAdministracao {
   retornosMaximos: number;
 }
 
-function Administracao({
+function Configuracoes({
   dados,
   operacoes,
   acompanharOperacao,
+  irPara,
 }: {
   dados: Snapshot;
   operacoes: Dados["operacoes"];
   acompanharOperacao: () => void;
+  irPara: (aba: Aba) => void;
 }) {
   const agora = agoraSP();
   const [erro, setErro] = useState("");
@@ -1790,7 +1816,7 @@ function Administracao({
   const horariosCadastro = montarBlocos(dados.medicacoes).map((b) =>
     normalizarHorario(b.horario),
   );
-  const daPlanilha: EdicaoAdministracao = {
+  const daPlanilha: EdicaoConfiguracoes = {
     notificacaoAtiva: ativaPlanilha,
     blocos: (
       horariosCadastro.length > 0 ? horariosCadastro : BLOCOS_PADRAO
@@ -1803,7 +1829,7 @@ function Administracao({
   // Edição local: começa igual à planilha e acompanha dado novo só
   // quando não há alteração pendente — edição em curso nunca é
   // apagada por uma releitura.
-  const [edicao, setEdicao] = useState<EdicaoAdministracao>(daPlanilha);
+  const [edicao, setEdicao] = useState<EdicaoConfiguracoes>(daPlanilha);
   const planilhaAnterior = useRef(daPlanilha);
   const assinaturaPlanilha = JSON.stringify(daPlanilha);
   useEffect(() => {
@@ -1827,15 +1853,15 @@ function Administracao({
     edicao.retornosMaximos <= 10;
 
   const salvando = operacoes.some(
-    (op) => op.tipo === "administracao-notificacao" && op.status === "pendente",
+    (op) => op.tipo === "configuracoes-notificacao" && op.status === "pendente",
   );
   const ultimaOperacao = operacoes.find(
-    (op) => op.tipo === "administracao-notificacao",
+    (op) => op.tipo === "configuracoes-notificacao",
   );
 
   const salvar = useMutation({
     meta: { skipAutoInvalidate: true },
-    mutationFn: (nova: EdicaoAdministracao) =>
+    mutationFn: (nova: EdicaoConfiguracoes) =>
       api.salvarConfiguracaoLembretes(nova),
     onSuccess: () => {
       setErro("");
@@ -1916,8 +1942,24 @@ function Administracao({
 
   return (
     <div className="space-y-4">
-      <section aria-label="Administração" className="rounded-[var(--radius)] bg-white p-5">
-        <h2 className="text-lg font-bold">⚙️ Administração</h2>
+      <section aria-label="Configurações" className="rounded-[var(--radius)] bg-white p-5">
+        <h2 className="text-lg font-bold">⚙️ Configurações</h2>
+        <button
+          type="button"
+          onClick={() => irPara("medicamentos")}
+          className="mt-4 flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--bg)] px-4 py-3 text-left"
+        >
+          <span>
+            <span className="block font-bold">💊 Medicamentos cadastrados</span>
+            <span className="mt-0.5 block text-sm text-[var(--dim)]">
+              Dose, cp por dose, intervalo, horário de início e horários de
+              cada medicamento.
+            </span>
+          </span>
+          <span aria-hidden="true" className="text-xl font-bold text-[var(--dim)]">
+            ›
+          </span>
+        </button>
         <div className="mt-4 flex items-start justify-between gap-4">
           <div>
             <p className="font-semibold">Notificação de confirmação</p>
@@ -2129,6 +2171,180 @@ function Administracao({
           </p>
         )}
       </section>
+    </div>
+  );
+}
+
+// ---- Medicamentos cadastrados (1.6.0, só quem cuida) ----
+// Listagem do cadastro (aba Medicações da planilha), acessível das
+// Configurações: dose, cp por dose, intervalo, horário de início e
+// horários de cada medicamento. Intervalo e horário de início ainda
+// não são colunas da planilha: são derivados dos horários para
+// exibição — o início é o primeiro horário do dia e o intervalo é a
+// diferença entre os horários quando ela é regular; sem diferença
+// regular, "irregular"; semanal mostra o dia da semana. Nesta parte a
+// tela é somente leitura: cadastrar medicamento novo, editar horários
+// e ativar/desativar entram na moldagem seguinte desta mesma tela.
+interface HorariosDerivados {
+  inicio: string;
+  intervalo: string;
+  horarios: string;
+}
+
+function formatarIntervalo(minutos: number): string {
+  if (minutos < 60) return `a cada ${minutos} minutos`;
+  const horas = Math.floor(minutos / 60);
+  const resto = minutos % 60;
+  if (resto === 0) return horas === 1 ? "a cada 1 hora" : `a cada ${horas} horas`;
+  return `a cada ${horas}h${String(resto).padStart(2, "0")}`;
+}
+
+function derivarHorarios(med: Medicacao): HorariosDerivados {
+  const texto = med.horarios.trim();
+  const encontrados = [...texto.matchAll(/(\d{1,2}):(\d{2})/g)].map((m) => ({
+    rotulo: `${(m[1] ?? "0").padStart(2, "0")}:${m[2] ?? "00"}`,
+    minutos: Number(m[1]) * 60 + Number(m[2]),
+  }));
+  const unicos = [...new Map(encontrados.map((h) => [h.minutos, h])).values()].sort(
+    (a, b) => a.minutos - b.minutos,
+  );
+  const primeiro = unicos[0];
+  if (med.frequencia.trim().toLowerCase().startsWith("sem")) {
+    const minusculas = texto.toLowerCase();
+    const dia = DIAS_SEMANA.find(
+      (d) => minusculas.includes(d) || minusculas.includes(d.replace("ç", "c")),
+    );
+    return {
+      inicio: primeiro?.rotulo ?? "—",
+      intervalo: dia ? `1x por semana · ${dia}` : "1x por semana",
+      horarios: texto || "—",
+    };
+  }
+  if (!primeiro) {
+    return {
+      inicio: "—",
+      intervalo: med.frequencia.trim() || "—",
+      horarios: texto || "sem horário cadastrado",
+    };
+  }
+  const horarios = unicos.map((h) => h.rotulo).join(" · ");
+  if (unicos.length === 1) {
+    return { inicio: primeiro.rotulo, intervalo: "1x ao dia", horarios };
+  }
+  const diferencas = unicos
+    .slice(1)
+    .map((h, i) => h.minutos - (unicos[i]?.minutos ?? h.minutos));
+  const regular = diferencas.every((d) => d === diferencas[0]);
+  return {
+    inicio: primeiro.rotulo,
+    intervalo: regular ? formatarIntervalo(diferencas[0] ?? 0) : "irregular",
+    horarios,
+  };
+}
+
+function MedicamentosCadastrados({
+  dados,
+  irPara,
+}: {
+  dados: Snapshot;
+  irPara: (aba: Aba) => void;
+}) {
+  const meds = dados.medicacoes;
+  const ativos = meds.filter(
+    (m) => m.status.trim().toLowerCase() === "ativo",
+  ).length;
+  const campo = (rotulo: string, valor: string) => (
+    <div>
+      <dt className="text-xs font-bold tracking-wide text-[var(--dim)] uppercase">
+        {rotulo}
+      </dt>
+      <dd className="mt-0.5 font-semibold break-words">{valor || "—"}</dd>
+    </div>
+  );
+  return (
+    <div className="space-y-4">
+      <section
+        aria-label="Medicamentos cadastrados"
+        className="rounded-[var(--radius)] bg-white p-5"
+      >
+        <button
+          type="button"
+          onClick={() => irPara("configuracoes")}
+          className="rounded-full bg-[var(--bg)] px-3 py-1 text-sm font-bold text-[var(--accent-strong)]"
+        >
+          ← Configurações
+        </button>
+        <div className="mt-3 flex items-center gap-2">
+          <h2 className="text-lg font-bold">💊 Medicamentos cadastrados</h2>
+          <BotaoInfo titulo="Medicamentos cadastrados">
+            <p>
+              Esta listagem mostra o cadastro como está na planilha: dose,
+              cp por dose e horários. O <strong>horário de início</strong>{" "}
+              é o primeiro horário do dia e o <strong>intervalo</strong> é
+              a diferença entre os horários quando ela é regular (por
+              exemplo, 08:00, 14:00 e 20:00 = a cada 6 horas, começando
+              às 08:00). Horários sem diferença regular aparecem como
+              “irregular”, e medicamento semanal mostra o dia da semana.
+              Por enquanto a tela é somente leitura.
+            </p>
+          </BotaoInfo>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {meds.length === 0
+            ? "Nenhum medicamento no cadastro lido da planilha."
+            : `${ativos} ativo${ativos === 1 ? "" : "s"} · ${meds.length - ativos} inativo${meds.length - ativos === 1 ? "" : "s"}`}
+        </p>
+      </section>
+
+      {meds.map((med, i) => {
+        const derivado = derivarHorarios(med);
+        const ativo = med.status.trim().toLowerCase() === "ativo";
+        const controlado = med.controlado.trim().toLowerCase() === "sim";
+        return (
+          <article
+            key={`${med.medicamento}-${i}`}
+            aria-label={med.medicamento}
+            className={`rounded-[var(--radius)] bg-white p-5 ${ativo ? "" : "opacity-70"}`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-extrabold">{med.medicamento}</h3>
+              <span
+                className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                  ativo
+                    ? "bg-[#dcfce7] text-[#166534]"
+                    : "bg-[#f3f4f6] text-[#4b5563]"
+                }`}
+              >
+                {ativo ? "Ativo" : med.status.trim() || "Inativo"}
+              </span>
+              {controlado && (
+                <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
+                  Controlado
+                </span>
+              )}
+              {med.frequencia.trim() && (
+                <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+                  {med.frequencia.trim()}
+                </span>
+              )}
+            </div>
+            <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+              {campo("Dose", med.dose.trim())}
+              {campo("Cp por dose", med.cpPorDose.trim())}
+              {campo("Intervalo", derivado.intervalo)}
+              {campo("Horário de início", derivado.inicio)}
+              <div className="col-span-2">
+                <dt className="text-xs font-bold tracking-wide text-[var(--dim)] uppercase">
+                  Horários
+                </dt>
+                <dd className="mt-0.5 font-semibold break-words">
+                  {derivado.horarios}
+                </dd>
+              </div>
+            </dl>
+          </article>
+        );
+      })}
     </div>
   );
 }
@@ -6160,14 +6376,17 @@ function Sobre({
             <strong>Confirmação e notificação:</strong> na tela Hoje, cada bloco com
             confirmação configurada pode ser confirmado como tomado ou não tomado, com
             conferência antes de registrar; o registro vai para a aba Confirmações da
-            planilha, com data, bloco, horário da resposta e quem registrou. Na
-            Administração de quem cuida, cada bloco tem lembrete, confirmação e aviso a
+            planilha, com data, bloco, horário da resposta e quem registrou. Nas
+            Configurações de quem cuida, cada bloco tem lembrete, confirmação e aviso a
             quem cuida configuráveis, com os tempos de aviso e de retorno do “ainda não”;
             mexer nos interruptores é edição local e o botão “Salvar e aplicar” grava
             todas as alterações de uma vez na planilha, valendo pros dois lados. Se o serviço estiver
             ligado e o bloco tiver aviso a quem cuida, a falta de confirmação gera aviso
             para quem cuida aqui no Muse — sem e-mail. A pausa de quem toma vence a
-            configuração: pausado, nenhum lembrete ou aviso sai.
+            configuração: pausado, nenhum lembrete ou aviso sai. Nas Configurações
+            também fica a listagem dos medicamentos cadastrados — dose, cp por
+            dose, intervalo, horário de início e horários — por enquanto somente
+            leitura.
           </p>
           <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e

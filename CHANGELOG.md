@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0 — 20/12/2026
+
+- Administração vira Configurações. Nova tela somente leitura
+  "Medicamentos cadastrados" para quem cuida: dose, cp por dose,
+  intervalo, horário de início e horários. Código: aad5ee5f.
+
 ## 1.5.1 — 19/12/2026
 
 - Administração: interruptores são edição local com botão

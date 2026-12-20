@@ -66,7 +66,7 @@ export const operacoes = sqliteTable("operacoes", {
       "exame",
       "exame-arquivo",
       "confirmacao-dose",
-      "administracao-notificacao",
+      "configuracoes-notificacao",
     ],
   }).notNull(),
   detalhe: text("detalhe").notNull(),

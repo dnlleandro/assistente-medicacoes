@@ -8,7 +8,7 @@
 // banco interno é só cache do retrato e registro de operações, nunca a
 // fonte. As escritas (compra, receita, exame, infusão, confirmação de
 // dose, o liga/desliga da notificação e a configuração de lembretes e
-// confirmações por bloco da Administração) vão pelo agente,
+// confirmações por bloco das Configurações) vão pelo agente,
 // que escreve na planilha e depois relê chamando salvarSnapshot — a
 // operação só conta como concluída quando a releitura confirma.
 //
@@ -44,10 +44,10 @@ const PASTA_PROJETO_ID = CONFIG.pastaProjetoId;
 const PASTA_EXAMES_ID = CONFIG.pastaExamesId;
 const REFRESH_KEY = "planilha";
 // Chave da Config (v3.1) que liga/desliga o serviço de notificação de
-// confirmação: "sim" = ligado. Quem cuida muda pela Administração da
+// confirmação: "sim" = ligado. Quem cuida muda pelas Configurações da
 // tela; a rotina de conferência lê esta chave antes de avisar.
 const CHAVE_NOTIFICACAO = "notificação de confirmação ativa";
-// Lembretes e confirmações configuráveis (1.5.0, Administração de quem
+// Lembretes e confirmações configuráveis (1.5.0, Configurações de quem
 // cuida): uma chave da Config por bloco e por interruptor —
 // "bloco HH:MM lembrete", "bloco HH:MM confirmação" e
 // "bloco HH:MM avisar quem cuida", valor "sim"/"não" — mais os tempos
@@ -59,11 +59,11 @@ const CHAVE_NOTIFICACAO = "notificação de confirmação ativa";
 // serviço de notificação ligado). Chave ausente vale o padrão da tela:
 // lembrete ligado em todos os blocos; confirmação ligada, menos no
 // bloco das 07:00; avisar quem cuida só nos blocos das 08:00 e das
-// 14:00; tempos 90/10/3. Salvar pela Administração grava todas as
+// 14:00; tempos 90/10/3. Salvar pelas Configurações grava todas as
 // chaves de uma vez, materializando os padrões na planilha.
 // A pausa de quem toma vence qualquer configuração: a rotina dela
 // grava "sim" em CHAVE_PAUSA_LEMBRETES ao pausar (e "não" ao retomar);
-// a Administração só mostra esse estado, nunca muda a pausa.
+// as Configurações só mostram esse estado, nunca muda a pausa.
 const CHAVE_AVISO_SEM_CONFIRMACAO = "aviso sem confirmação após (minutos)";
 const CHAVE_RETORNO_AINDA_NAO = "retorno do ainda não (minutos)";
 const CHAVE_RETORNOS_MAXIMOS = "retornos máximos por bloco";
@@ -426,7 +426,7 @@ async function lerSnapshot(
     temAbasV3: Array.isArray(bruto.exames) && Array.isArray(bruto.infusoes),
     // Retrato de antes da v3.1 não conhece a chave da notificação de
     // confirmação na Config: a primeira abertura depois da atualização
-    // relê a planilha para a Administração mostrar o estado real.
+    // relê a planilha para as Configurações mostrarem o estado real.
     temChaveNotificacao: parsed.data.config.some(
       (c) => c.chave.trim().toLowerCase() === CHAVE_NOTIFICACAO,
     ),
@@ -627,7 +627,7 @@ async function criarOperacao(
     | "infusao"
     | "infusao-agenda"
     | "confirmacao-dose"
-    | "administracao-notificacao",
+    | "configuracoes-notificacao",
   detalhe: string,
   mensagem: (operacaoId: number) => string,
   extras?: {
@@ -1538,25 +1538,25 @@ export const Actions = {
     },
   }),
 
-  // Administração (1.4.0, só quem cuida): liga/desliga o serviço de
+  // Configurações (1.4.0, só quem cuida): liga/desliga o serviço de
   // notificação de confirmação gravando "sim"/"não" na chave da Config.
   // A rotina de conferência de quem cuida lê essa chave antes de avisar
   // no Muse dele; desligado, nenhum aviso de falta de confirmação sai.
   // Sem e-mail em nenhum dos estados.
   definirNotificacaoConfirmacao: defineAction({
     description:
-      "Liga ou desliga, na Administração de quem cuida, o serviço de notificação de confirmação, gravando sim/não na chave 'notificação de confirmação ativa' da aba Config da planilha pelo agente, e relê a planilha para confirmar. Só quem cuida pode mudar.",
+      "Liga ou desliga, nas Configurações de quem cuida, o serviço de notificação de confirmação, gravando sim/não na chave 'notificação de confirmação ativa' da aba Config da planilha pelo agente, e relê a planilha para confirmar. Só quem cuida pode mudar.",
     request: z.object({ ativa: z.boolean() }),
     response: z.object({ operacaoId: z.number() }),
     async handler(ctx, args) {
       exigirQuemCuida(
-        "Administração",
-        "A Administração fica com quem cuida: nesta instalação (quem toma) o serviço de notificação não pode ser ligado nem desligado.",
+        "Configurações",
+        "As Configurações ficam com quem cuida: nesta instalação (quem toma) o serviço de notificação não pode ser ligado nem desligado.",
       );
       const valor = args.ativa ? "sim" : "não";
       return criarOperacao(
         ctx,
-        "administracao-notificacao",
+        "configuracoes-notificacao",
         args.ativa
           ? "Ligando a notificação de confirmação"
           : "Desligando a notificação de confirmação",
@@ -1582,7 +1582,7 @@ export const Actions = {
     },
   }),
 
-  // Administração (1.5.0, só quem cuida; salvar de uma vez na 1.5.1):
+  // Configurações (1.5.0, só quem cuida; salvar de uma vez na 1.5.1):
   // lembretes e confirmações configuráveis por bloco. A tela edita
   // tudo localmente (interruptores e tempos) e o botão "Salvar e
   // aplicar" manda a configuração inteira numa chamada só: grava na
@@ -1594,7 +1594,7 @@ export const Actions = {
   // (CHAVE_PAUSA_LEMBRETES) nunca é tocada aqui.
   salvarConfiguracaoLembretes: defineAction({
     description:
-      "Salva e aplica de uma vez, na Administração de quem cuida, toda a configuração: o serviço de notificação de confirmação (sim/não na chave 'notificação de confirmação ativa'), os lembretes e confirmações por bloco (lembrete, confirmação e avisar quem cuida, sim/não nas chaves 'bloco HH:MM ...' da aba Config) e os tempos gerais (aviso sem confirmação, retorno do 'ainda não' e retornos máximos por bloco), pelo agente, relendo a planilha para confirmar cada chave. Só quem cuida pode mudar.",
+      "Salva e aplica de uma vez, nas Configurações de quem cuida, toda a configuração: o serviço de notificação de confirmação (sim/não na chave 'notificação de confirmação ativa'), os lembretes e confirmações por bloco (lembrete, confirmação e avisar quem cuida, sim/não nas chaves 'bloco HH:MM ...' da aba Config) e os tempos gerais (aviso sem confirmação, retorno do 'ainda não' e retornos máximos por bloco), pelo agente, relendo a planilha para confirmar cada chave. Só quem cuida pode mudar.",
     request: z.object({
       notificacaoAtiva: z.boolean().optional(),
       blocos: z
@@ -1618,8 +1618,8 @@ export const Actions = {
     response: z.object({ operacaoId: z.number() }),
     async handler(ctx, args) {
       exigirQuemCuida(
-        "Administração",
-        "A Administração fica com quem cuida: nesta instalação (quem toma) os lembretes e confirmações não podem ser configurados.",
+        "Configurações",
+        "As Configurações ficam com quem cuida: nesta instalação (quem toma) os lembretes e confirmações não podem ser configurados.",
       );
       const normalizar = (valor: string) => {
         const [h = "0", m = "00"] = valor.split(":");
@@ -1678,11 +1678,11 @@ export const Actions = {
       const valores = Object.fromEntries(itens);
       return criarOperacao(
         ctx,
-        "administracao-notificacao",
-        "Salvando e aplicando a configuração da Administração",
+        "configuracoes-notificacao",
+        "Salvando e aplicando a configuração de lembretes e confirmações",
         (operacaoId) =>
           [
-            `Atualize a configuração da Administração (notificação, lembretes e confirmações) na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
+            `Atualize a configuração de notificação, lembretes e confirmações na planilha Google "${CONFIG.nomePlanilha}" (id ${PLANILHA_ID}) usando o conector Google Sheets (/opt/hatch/bin/hatch_gws_cli sheets ...).`,
             ``,
             `Pares chave/valor a gravar na aba Config, exatamente assim: ${JSON.stringify(itens)}`,
             ``,
