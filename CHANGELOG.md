@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.0 — 20/12/2026
+
+- Receitas recolhidas por medicamento, encerradas em bloco separado,
+  tags capitalizadas. Código: ca19757b.
+
 ## 2.5.0 — 20/12/2026
 
 - Backup da planilha configurável nas Configurações; manutenção

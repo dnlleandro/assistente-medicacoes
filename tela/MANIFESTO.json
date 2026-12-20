@@ -1,6 +1,6 @@
 {
-  "versao": "2.5.0",
-  "codigoFonte": "5ef0caba",
+  "versao": "2.6.0",
+  "codigoFonte": "ca19757b",
   "comoCalcular": "SHA-256 (8 primeiros hex) sobre os arquivos de 'arquivosCodigo' em ordem alfabética, cada um precedido do caminho relativo e de um byte zero, seguido do conteúdo e de um byte zero. Arquivos de configuração, README e MANIFESTO ficam fora.",
   "arquivosCodigo": [
     "bunfig.toml",
@@ -32,7 +32,7 @@
     "bunfig.toml": "77c99038fe2cbbdb274e3b324fc20cd0a02a3d3c1db2674d8703e0d2c8b7145e",
     "client/build.mjs": "e828666e5d505cbc481c7ddddd0d16000832fc26faf4177f3e312db2fdf1c4cc",
     "client/index.html": "be20bb0ad81cfe57b58c9de2168268702d05bd91bfdfae724412fb03c502ce58",
-    "client/src/App.tsx": "f4ee235aa6605179f34e99a84d5b0eaf0d1cb9d1e9d9a9a63f9078246eeaba09",
+    "client/src/App.tsx": "6ab7831d3cc528882c8b1b23f22512ba867ff2e90f2d2026c4c145c8ac74a38b",
     "client/src/api.ts": "b37eff4d0ae161ae983d7fe49eab48f352dd64b832deb93d6298d7e689885f69",
     "client/src/globals.d.ts": "35d26ea66c86da9701e4f4b467913481ffeae910761cea34c775c5dacb7f8eaa",
     "client/src/main.tsx": "300d8cb852036ce595743f0941fe91a34f16714730d40718ff6712e6d9253b2a",

@@ -1,10 +1,10 @@
 import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
+useEffect,
+useMemo,
+useRef,
+useState,
+type ReactNode,
+type RefObject,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
@@ -252,6 +252,16 @@ const CORES_SELO = {
 
 type VarianteSelo = keyof typeof CORES_SELO;
 
+// Nome de tag padronizado (2.6.0): primeira letra maiúscula em todas
+// as telas — "Impressa", "Digital", "Comprar", "Vence em 5d" etc.
+// Valor vindo da planilha (status, frequência) passa por aqui antes
+// de virar selo, para não aparecer minúsculo numa tela e maiúsculo
+// noutra.
+function primeiraMaiuscula(texto: string): string {
+  const limpo = texto.trim();
+  return limpo ? limpo[0]?.toUpperCase() + limpo.slice(1) : "";
+}
+
 function Selo({
   variante,
   children,
@@ -273,10 +283,10 @@ function SeloTipoReceita({ receita }: { receita: Receita }) {
   const tipo = tipoDaReceita(receita);
   const temArquivo = linkArquivoReceita(receita) !== null;
   return tipo === "impressa" ? (
-    <Selo variante="impressa">🖨️ impressa · levar na compra</Selo>
+    <Selo variante="impressa">🖨️ Impressa · levar na compra</Selo>
   ) : (
     <Selo variante="digital">
-      📱 digital{temArquivo ? " · arquivo no Drive" : " · sem arquivo"}
+      📱 Digital{temArquivo ? " · arquivo no Drive" : " · sem arquivo"}
     </Selo>
   );
 }
@@ -352,8 +362,7 @@ function rotuloFrequencia(med: Medicacao): string {
   const f = med.frequencia.trim().toLowerCase();
   if (f.startsWith("sem")) return "Semanal";
   if (f.startsWith("di")) return "Diária";
-  const texto = med.frequencia.trim();
-  return texto ? texto[0]?.toUpperCase() + texto.slice(1) : "";
+  return primeiraMaiuscula(med.frequencia);
 }
 
 function ehSus(med: Medicacao | undefined): boolean {
@@ -418,7 +427,7 @@ function processoSusVence(
 function SeloSus({ med }: { med: Medicacao | undefined }) {
   if (!ehSus(med)) return null;
   return (
-    <Selo variante="sus">🏥 SUS · receita {receitaSusTipo(med)}</Selo>
+    <Selo variante="sus">🏥 SUS · Receita {receitaSusTipo(med)}</Selo>
   );
 }
 
@@ -1808,7 +1817,7 @@ function Hoje({
               <h2 className="flex items-baseline gap-2">
                 <span className="text-2xl font-extrabold">{bloco.horario}</span>
                 {ehProximo && (
-                  <Selo variante="proximo">próximo</Selo>
+                  <Selo variante="proximo">Próximo</Selo>
                 )}
               </h2>
               <ul className="mt-2 divide-y divide-[var(--border)]">
@@ -4301,7 +4310,7 @@ function MedicamentoItem({
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-base font-extrabold">{med.medicamento}</h3>
         <Selo variante={ativo ? "ativo" : "inativo"}>
-          {ativo ? "Ativo" : med.status.trim() || "Inativo"}
+          {ativo ? "Ativo" : primeiraMaiuscula(med.status) || "Inativo"}
         </Selo>
         <SeloControlado med={med} />
         <SeloTagSus med={med} />
@@ -6118,10 +6127,10 @@ function Estoque({
                 )}
                 <div className="mt-0.5 flex flex-wrap justify-end gap-1">
                   {item.dias !== null && item.dias <= 14 && (
-                    <Selo variante="comprar">comprar</Selo>
+                    <Selo variante="comprar">Comprar</Selo>
                   )}
                   {item.dias === null && (
-                    <Selo variante="aConferir">a conferir</Selo>
+                    <Selo variante="aConferir">A conferir</Selo>
                   )}
                   {controladoPorMedicamento.get(item.medicamento.trim().toLowerCase()) && (
                     <Selo variante="controlado">Controlado</Selo>
@@ -6331,6 +6340,19 @@ async function prepararArquivo(
   return base;
 }
 
+// Listagem de receitas (2.6.0): como em Exames, recolhida por padrão
+// e agrupada por medicamento — recolhido mostra só o nome do
+// medicamento e as tags; tocar expande as receitas dele (emissão,
+// médico, arquivo e ações). As encerradas saem do bloco principal e
+// ficam num bloco separado, também recolhido, no fim da aba.
+type ReceitaListada = Receita & { vence: Date | null; dias: number | null };
+
+interface GrupoReceitas {
+  chave: string;
+  medicamento: string;
+  receitas: ReceitaListada[];
+}
+
 function Receitas({
   dados,
   acompanharOperacao,
@@ -6343,6 +6365,12 @@ function Receitas({
   const [confirmando, setConfirmando] = useState<string | null>(null);
   const [sucesso, setSucesso] = useState("");
   const [erro, setErro] = useState("");
+  // Grupos de medicamento expandidos na listagem (padrão: todos
+  // recolhidos) e o bloco das encerradas (padrão: recolhido).
+  const [gruposExpandidos, setGruposExpandidos] = useState<
+    ReadonlySet<string>
+  >(new Set());
+  const [encerradasExpandido, setEncerradasExpandido] = useState(false);
 
   // Lançar receita: com foto/arquivo ou manualmente (sem foto, só os dados).
   const [expandido, setExpandido] = useState(false);
@@ -6392,6 +6420,67 @@ function Receitas({
       if (a.dias === null) return 1;
       if (b.dias === null) return -1;
       return a.dias - b.dias;
+    });
+
+  // Agrupa por medicamento (2.6.0): um bloco recolhido por
+  // medicamento, com as receitas dele dentro. Encerradas formam
+  // grupos próprios, no bloco separado do fim da aba — o mesmo
+  // medicamento pode aparecer nos dois blocos.
+  const agrupar = (
+    lista: ReceitaListada[],
+    prefixo: string,
+  ): GrupoReceitas[] => {
+    const grupos = new Map<string, GrupoReceitas>();
+    for (const r of lista) {
+      const chaveNome = r.medicamento.trim().toLowerCase();
+      const grupo = grupos.get(chaveNome) ?? {
+        chave: `${prefixo}-${chaveNome}`,
+        medicamento: r.medicamento,
+        receitas: [],
+      };
+      grupo.receitas.push(r);
+      grupos.set(chaveNome, grupo);
+    }
+    return [...grupos.values()];
+  };
+  // Receita que representa o grupo no recolhido: a registrada de
+  // vencimento mais distante (a mesma regra dos avisos de receita) —
+  // é ela que diz se o medicamento está coberto. Sem registrada,
+  // vale a primeira do grupo (placeholder "sem registro").
+  const receitaRepresentante = (
+    grupo: GrupoReceitas,
+  ): ReceitaListada | null =>
+    grupo.receitas
+      .filter((r) => receitaRegistrada(r) && r.dias !== null)
+      .sort((a, b) => (b.dias ?? 0) - (a.dias ?? 0))[0] ??
+    grupo.receitas[0] ??
+    null;
+  const gruposAtivos = agrupar(
+    itens.filter((r) => r.status.toLowerCase() !== "encerrada"),
+    "ativa",
+  ).sort((a, b) => {
+    const diasA = receitaRepresentante(a)?.dias ?? null;
+    const diasB = receitaRepresentante(b)?.dias ?? null;
+    if (diasA === null && diasB === null)
+      return a.medicamento.localeCompare(b.medicamento, "pt-BR");
+    if (diasA === null) return 1;
+    if (diasB === null) return -1;
+    return diasA - diasB;
+  });
+  const gruposEncerrados = agrupar(
+    itens.filter((r) => r.status.toLowerCase() === "encerrada"),
+    "encerrada",
+  ).sort((a, b) => a.medicamento.localeCompare(b.medicamento, "pt-BR"));
+  const totalEncerradas = gruposEncerrados.reduce(
+    (soma, grupo) => soma + grupo.receitas.length,
+    0,
+  );
+  const alternarGrupo = (chave: string) =>
+    setGruposExpandidos((anterior) => {
+      const proximo = new Set(anterior);
+      if (proximo.has(chave)) proximo.delete(chave);
+      else proximo.add(chave);
+      return proximo;
     });
 
   const encerrar = useMutation({
@@ -6590,6 +6679,240 @@ function Receitas({
   const outrosAtivos = dados.medicacoes.filter(
     (m) => m.status.toLowerCase() === "ativo" && m.controlado.toLowerCase() !== "sim",
   );
+
+  // Tag de situação da receita, com primeira letra maiúscula como
+  // todas as tags (2.6.0).
+  const seloStatusReceita = (r: ReceitaListada) => {
+    const encerrada = r.status.toLowerCase() === "encerrada";
+    const med = cadastroPorNome.get(r.medicamento.trim().toLowerCase());
+    const venceProcesso =
+      ehSus(med) && med && receitaSusTipo(med) === "semestral"
+        ? processoSusVence(med, dados.receitas)
+        : null;
+    const processoVigente =
+      venceProcesso !== null &&
+      new Date(agora.data.getFullYear(), agora.data.getMonth(), 1).getTime() <
+        venceProcesso.getTime();
+    return (
+      <Selo
+        variante={
+          encerrada
+            ? "receitaEncerrada"
+            : processoVigente
+              ? "receitaVigente"
+              : r.dias === null || r.dias <= 10
+                ? "receitaAlerta"
+                : "receitaVigente"
+        }
+      >
+        {encerrada
+          ? "Encerrada"
+          : processoVigente && venceProcesso
+            ? `Processo SUS vigente · vence em ${rotuloMesAno(venceProcesso)}`
+            : r.dias === null
+              ? "Sem registro"
+              : r.dias < 0
+                ? `Vencida há ${-r.dias}d`
+                : r.dias === 0
+                  ? "Vence hoje"
+                  : `Vence em ${r.dias}d`}
+      </Selo>
+    );
+  };
+
+  const tagsDaReceita = (r: ReceitaListada) => (
+    <>
+      {seloStatusReceita(r)}
+      <SeloSus med={cadastroPorNome.get(r.medicamento.trim().toLowerCase())} />
+      <SeloTipoReceita receita={r} />
+      {r.segundaVia.trim().toLowerCase() === "sim" && (
+        <Selo variante="segundaVia">Segunda via</Selo>
+      )}
+    </>
+  );
+
+  // Tags do grupo recolhido: situação pela receita representante,
+  // SUS uma vez, um selo por tipo presente (Impressa/Digital) e
+  // Segunda via se alguma receita do grupo for.
+  const tagsDoGrupo = (grupo: GrupoReceitas) => {
+    const representante = receitaRepresentante(grupo);
+    if (!representante) return null;
+    const porTipo = [
+      ...new Map(
+        grupo.receitas
+          .filter((r) => receitaRegistrada(r))
+          .map((r) => [tipoDaReceita(r), r] as const),
+      ).values(),
+    ];
+    return (
+      <>
+        {seloStatusReceita(representante)}
+        <SeloSus
+          med={cadastroPorNome.get(grupo.medicamento.trim().toLowerCase())}
+        />
+        {porTipo.map((r) => (
+          <SeloTipoReceita key={tipoDaReceita(r)} receita={r} />
+        ))}
+        {grupo.receitas.some(
+          (r) => r.segundaVia.trim().toLowerCase() === "sim",
+        ) && <Selo variante="segundaVia">Segunda via</Selo>}
+      </>
+    );
+  };
+
+  // Detalhe de uma receita dentro do grupo expandido. Com várias
+  // receitas do mesmo medicamento, cada uma ganha fundo próprio e as
+  // tags dela; com uma só, as tags já estão no cabeçalho do grupo.
+  const detalheReceita = (r: ReceitaListada, indice: number, varias: boolean) => {
+    const encerrada = r.status.toLowerCase() === "encerrada";
+    const vencida = !encerrada && r.dias !== null && r.dias < 0;
+    const linkArquivo = linkArquivoReceita(r);
+    // Pode haver várias receitas do mesmo medicamento.
+    const idReceita = `${r.medicamento}-${r.dataEmissao}-${r.medico}-${indice}`;
+    const med = cadastroPorNome.get(r.medicamento.trim().toLowerCase());
+    const venceProcesso =
+      ehSus(med) && med ? processoSusVence(med, dados.receitas) : null;
+    return (
+      <div
+        key={idReceita}
+        className={varias ? "rounded-xl bg-[var(--bg)] p-3" : ""}
+      >
+        <p className="text-sm text-[var(--dim)]">
+          {r.dataEmissao
+            ? `Emitida em ${r.dataEmissao}${r.validadeDias ? ` · validade ${r.validadeDias} dias` : ""}${r.venceEm ? ` · vence em ${r.venceEm}` : ""}`
+            : "Sem registro de emissão"}
+        </p>
+        {r.medico && (
+          <p className="text-sm text-[var(--dim)]">Médico: {r.medico}</p>
+        )}
+        {ehSus(med) && med && (
+          <p className="text-sm text-[var(--dim)]">
+            🏥 Medicamento SUS · processo de {processoSusMeses(med)} meses ·
+            receita {receitaSusTipo(med)}
+            {receitaSusTipo(med) === "semestral" && venceProcesso
+              ? ` · processo vence em ${rotuloMesAno(venceProcesso)}, levar nova receita em ${rotuloMesAno(somarMeses(venceProcesso, 1))}`
+              : receitaSusTipo(med) === "mensal"
+                ? " · levar uma receita todo mês"
+                : ""}
+          </p>
+        )}
+        {r.status && !encerrada && (
+          <p className="text-sm text-[var(--dim)]">
+            {primeiraMaiuscula(r.status)}
+          </p>
+        )}
+        {r.observacao && (
+          <p className="text-sm text-[var(--dim)]">{r.observacao}</p>
+        )}
+        {varias && (
+          <div className="mt-2 flex flex-wrap gap-1.5">{tagsDaReceita(r)}</div>
+        )}
+        {linkArquivo && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            <a
+              href={linkArquivo}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`Visualizar a receita de ${r.medicamento}`}
+              className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]"
+            >
+              👁️ Visualizar
+            </a>
+            <a
+              href={linkDownloadDrive(linkArquivo)}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`Baixar a receita de ${r.medicamento}`}
+              className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
+            >
+              ⬇️ Baixar
+            </a>
+          </div>
+        )}
+        {vencida &&
+          (confirmando === idReceita ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={encerrar.isPending}
+                onClick={() =>
+                  encerrar.mutate({
+                    medicamento: r.medicamento,
+                    dataEmissao: r.dataEmissao,
+                    medico: r.medico,
+                  })
+                }
+                className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)] disabled:opacity-50"
+              >
+                {encerrar.isPending ? "Encerrando…" : "Confirmar encerramento"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmando(null)}
+                className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-semibold"
+              >
+                Cancelar
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmando(idReceita)}
+              className="mt-2 rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
+            >
+              Encerrar receita vencida
+            </button>
+          ))}
+      </div>
+    );
+  };
+
+  // Um medicamento da listagem, recolhido por padrão como em Exames:
+  // nome e tags; tocar expande as receitas dele.
+  const grupoReceitas = (grupo: GrupoReceitas, encerradoGrupo: boolean) => {
+    const expandidoGrupo = gruposExpandidos.has(grupo.chave);
+    return (
+      <li
+        key={grupo.chave}
+        className={`py-3 ${encerradoGrupo ? "opacity-60" : ""}`}
+      >
+        <button
+          type="button"
+          aria-expanded={expandidoGrupo}
+          aria-label={`${expandidoGrupo ? "Recolher" : "Expandir"} receitas de ${grupo.medicamento}`}
+          onClick={() => alternarGrupo(grupo.chave)}
+          className="flex w-full items-start justify-between gap-2 text-left"
+        >
+          <span className="min-w-0">
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold">{grupo.medicamento}</span>
+              {grupo.receitas.length > 1 && (
+                <Selo variante="contagem">{grupo.receitas.length}</Selo>
+              )}
+            </span>
+            <span className="mt-1.5 flex flex-wrap gap-1.5">
+              {tagsDoGrupo(grupo)}
+            </span>
+          </span>
+          <span
+            aria-hidden="true"
+            className="shrink-0 text-xl text-[var(--dim)]"
+          >
+            {expandidoGrupo ? "▾" : "▸"}
+          </span>
+        </button>
+        {expandidoGrupo && (
+          <div
+            className={`mt-2 ${grupo.receitas.length > 1 ? "space-y-3" : ""}`}
+          >
+            {grupo.receitas.map((r, indice) =>
+              detalheReceita(r, indice, grupo.receitas.length > 1),
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -6883,8 +7206,16 @@ function Receitas({
 
       <section aria-label="Receitas de controlados" className="rounded-[var(--radius)] bg-white p-5">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-lg font-bold">Receitas de controlados</h2>
+          <h2 className="text-lg font-bold">
+            Receitas de controlados{" "}
+            <Selo variante="contagem">{gruposAtivos.length}</Selo>
+          </h2>
           <BotaoInfo titulo="Receitas de controlados">
+            <p>
+              A lista é por medicamento, recolhida: aparece o nome do
+              medicamento e as tags. Toque num medicamento para ver as
+              receitas dele — emissão, médico, arquivo e ações.
+            </p>
             <p>
               🖨️ <strong>Impressa:</strong> receita que o médico prescreve no
               consultório — levar o papel na hora da compra.
@@ -6894,162 +7225,55 @@ function Receitas({
               arquivo fica salvo na pasta Receitas de {CONFIG_PUBLICA.nomeQuemToma},
               dentro da pasta do projeto no Drive — dá para visualizar ou baixar aqui.
             </p>
+            <p>
+              As receitas encerradas ficam num bloco separado, recolhido,
+              no fim desta aba.
+            </p>
           </BotaoInfo>
         </div>
         {sucesso && <p className="mt-2 text-sm font-medium text-[#2e7d4f]">{sucesso}</p>}
         {erro && <p className="mt-2 text-sm font-medium text-[#a33b3b]">{erro}</p>}
-        <ul className="mt-2 divide-y divide-[var(--border)]">
-          {itens.map((r, indice) => {
-            const encerrada = r.status.toLowerCase() === "encerrada";
-            const vencida = !encerrada && r.dias !== null && r.dias < 0;
-            const linkArquivo = linkArquivoReceita(r);
-            const ehSegundaVia = r.segundaVia.trim().toLowerCase() === "sim";
-            // Pode haver várias receitas do mesmo medicamento.
-            const idReceita = `${r.medicamento}-${r.dataEmissao}-${r.medico}-${indice}`;
-            return (
-              <li key={idReceita} className={`py-3 ${encerrada ? "opacity-50" : ""}`}>
-                <p className="font-semibold">{r.medicamento}</p>
-                <p className="text-sm text-[var(--dim)]">
-                  {r.dataEmissao
-                    ? `emitida em ${r.dataEmissao}${r.validadeDias ? ` · validade ${r.validadeDias} dias` : ""}${r.venceEm ? ` · vence em ${r.venceEm}` : ""}`
-                    : "sem registro de emissão"}
-                </p>
-                {r.medico && (
-                  <p className="text-sm text-[var(--dim)]">Médico: {r.medico}</p>
-                )}
-                {(() => {
-                  const med = cadastroPorNome.get(
-                    r.medicamento.trim().toLowerCase(),
-                  );
-                  if (!ehSus(med) || !med) return null;
-                  const venceProcesso = processoSusVence(med, dados.receitas);
-                  return (
-                    <p className="text-sm text-[var(--dim)]">
-                      🏥 Medicamento SUS · processo de {processoSusMeses(med)}{" "}
-                      meses · receita {receitaSusTipo(med)}
-                      {receitaSusTipo(med) === "semestral" && venceProcesso
-                        ? ` · processo vence em ${rotuloMesAno(venceProcesso)}, levar nova receita em ${rotuloMesAno(somarMeses(venceProcesso, 1))}`
-                        : receitaSusTipo(med) === "mensal"
-                          ? " · levar uma receita todo mês"
-                          : ""}
-                    </p>
-                  );
-                })()}
-                {r.status && !encerrada && (
-                  <p className="text-sm text-[var(--dim)]">{r.status}</p>
-                )}
-                {r.observacao && <p className="text-sm text-[var(--dim)]">{r.observacao}</p>}
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {(() => {
-                    const med = cadastroPorNome.get(
-                      r.medicamento.trim().toLowerCase(),
-                    );
-                    const venceProcesso =
-                      ehSus(med) && med && receitaSusTipo(med) === "semestral"
-                        ? processoSusVence(med, dados.receitas)
-                        : null;
-                    const processoVigente =
-                      venceProcesso !== null &&
-                      new Date(
-                        agora.data.getFullYear(),
-                        agora.data.getMonth(),
-                        1,
-                      ).getTime() < venceProcesso.getTime();
-                    return (
-                      <Selo
-                        variante={
-                          encerrada
-                            ? "receitaEncerrada"
-                            : processoVigente
-                              ? "receitaVigente"
-                              : r.dias === null || r.dias <= 10
-                                ? "receitaAlerta"
-                                : "receitaVigente"
-                        }
-                      >
-                        {encerrada
-                          ? "encerrada"
-                          : processoVigente && venceProcesso
-                            ? `processo SUS vigente · vence em ${rotuloMesAno(venceProcesso)}`
-                            : r.dias === null
-                              ? "sem registro"
-                              : r.dias < 0
-                                ? `vencida há ${-r.dias}d`
-                                : r.dias === 0
-                                  ? "vence hoje"
-                                  : `vence em ${r.dias}d`}
-                      </Selo>
-                    );
-                  })()}
-                  <SeloSus
-                    med={cadastroPorNome.get(r.medicamento.trim().toLowerCase())}
-                  />
-                  <SeloTipoReceita receita={r} />
-                  {ehSegundaVia && (
-                    <Selo variante="segundaVia">2ª via</Selo>
-                  )}
-                </div>
-                {linkArquivo && (
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <a
-                      href={linkArquivo}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label={`Visualizar a receita de ${r.medicamento}`}
-                      className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)]"
-                    >
-                      👁️ Visualizar
-                    </a>
-                    <a
-                      href={linkDownloadDrive(linkArquivo)}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label={`Baixar a receita de ${r.medicamento}`}
-                      className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
-                    >
-                      ⬇️ Baixar
-                    </a>
-                  </div>
-                )}
-                {vencida &&
-                  (confirmando === idReceita ? (
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={encerrar.isPending}
-                        onClick={() =>
-                          encerrar.mutate({
-                            medicamento: r.medicamento,
-                            dataEmissao: r.dataEmissao,
-                            medico: r.medico,
-                          })
-                        }
-                        className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)] disabled:opacity-50"
-                      >
-                        {encerrar.isPending ? "Encerrando…" : `Confirmar encerramento`}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmando(null)}
-                        className="rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-semibold"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmando(idReceita)}
-                      className="mt-2 rounded-full bg-[var(--bg)] px-4 py-2 text-sm font-bold"
-                    >
-                      Encerrar receita vencida
-                    </button>
-                  ))}
-              </li>
-            );
-          })}
-        </ul>
+        {gruposAtivos.length === 0 ? (
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Nenhuma receita em aberto.
+          </p>
+        ) : (
+          <ul className="mt-1 divide-y divide-[var(--border)]">
+            {gruposAtivos.map((grupo) => grupoReceitas(grupo, false))}
+          </ul>
+        )}
       </section>
+
+      {gruposEncerrados.length > 0 && (
+        <section
+          aria-label="Receitas encerradas"
+          className="rounded-[var(--radius)] bg-white p-5"
+        >
+          <button
+            type="button"
+            aria-expanded={encerradasExpandido}
+            aria-label={`${encerradasExpandido ? "Recolher" : "Expandir"} receitas encerradas`}
+            onClick={() => setEncerradasExpandido((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 text-left"
+          >
+            <span className="text-lg font-bold">
+              Receitas encerradas{" "}
+              <Selo variante="contagem">{totalEncerradas}</Selo>
+            </span>
+            <span
+              aria-hidden="true"
+              className="shrink-0 text-xl font-bold text-[var(--accent-strong)]"
+            >
+              {encerradasExpandido ? "▾" : "▸"}
+            </span>
+          </button>
+          {encerradasExpandido && (
+            <ul className="mt-1 divide-y divide-[var(--border)]">
+              {gruposEncerrados.map((grupo) => grupoReceitas(grupo, true))}
+            </ul>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -8120,13 +8344,13 @@ function ExameItem({
   const badge =
     exame.status === "realizado" ? (
       <Selo variante="exameRealizado">
-        realizado
+        Realizado
         {exame.dataRealizacao
           ? ` em ${formatarDataISO(exame.dataRealizacao)}`
           : ""}
       </Selo>
     ) : exame.status === "cancelado" ? (
-      <Selo variante="exameCancelado">cancelada</Selo>
+      <Selo variante="exameCancelado">Cancelada</Selo>
     ) : (
       <Selo
         variante={
@@ -8134,12 +8358,12 @@ function ExameItem({
         }
       >
         {dias === null
-          ? "pendente"
+          ? "Pendente"
           : dias < 0
-            ? `vencida há ${-dias}d`
+            ? `Vencida há ${-dias}d`
             : dias === 0
-              ? "vence hoje"
-              : `vence em ${dias}d`}
+              ? "Vence hoje"
+              : `Vence em ${dias}d`}
       </Selo>
     );
 
@@ -8242,7 +8466,7 @@ function ExameItem({
       <div className="mt-2 flex flex-wrap gap-1.5">
         <SeloTipoExame exame={exame} />
         {exame.resultadoLink && (
-          <Selo variante="resultadoGuardado">resultado guardado</Selo>
+          <Selo variante="resultadoGuardado">Resultado guardado</Selo>
         )}
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -9260,7 +9484,10 @@ function Sobre({
             arquivo salvo na pasta Receitas de {CONFIG_PUBLICA.nomeQuemToma},
             dentro da pasta do projeto no Drive, e pode ser visualizada ou baixada na aba
             Receitas. Ao enviar a foto ou o PDF da receita, os dados são lidos e os campos
-            vêm preenchidos para conferência antes de confirmar.
+            vêm preenchidos para conferência antes de confirmar. Na aba Receitas, a
+            listagem é por medicamento e recolhida, como em Exames: recolhido aparece o
+            nome do medicamento e as tags; tocar expande as receitas dele. As receitas
+            encerradas ficam num bloco separado, recolhido, no fim da aba.
           </p>
           <p>
             <strong>Infusão de imunobiológico:</strong>{" "}
@@ -9357,7 +9584,8 @@ function Sobre({
             vermelho fraco e o aviso escrito embaixo do nome. Cada tag
             (Diária, Semanal, Controlado, SUS, Fica com quem toma, Ativo,
             Inativo e os demais selos) tem uma cor própria, sem repetir, e
-            a mesma cor em todas as telas.
+            a mesma cor em todas as telas, com o nome sempre com a
+            primeira letra maiúscula.
           </p>
           <p>
             <strong>Retenção de registros:</strong> na manutenção das

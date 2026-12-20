@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.5.0
+# Código-fonte de referência da tela — skill 2.6.0
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -238,11 +238,27 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     antiga "Manutenção" do Sobre (exportar o projeto em JSON para
     importar em outro lugar) foi removida: cópia de segurança é
     este backup.
+  - Receitas recolhidas por medicamento (2.6.0): a listagem da aba
+    Receitas segue o padrão de Exames — agrupada por medicamento e
+    recolhida por padrão; recolhido mostra só o nome do medicamento
+    e as tags (situação pela receita registrada de vencimento mais
+    distante, SUS, Impressa/Digital e Segunda via), e tocar expande
+    as receitas dele (emissão, validade, médico, processo SUS,
+    arquivo com visualizar/baixar e encerrar vencida). Várias
+    receitas do mesmo medicamento ficam no mesmo grupo, com a
+    contagem ao lado do nome e cada uma com suas tags no detalhe.
+    As receitas encerradas saem do bloco principal e ficam num
+    bloco separado "Receitas encerradas", também recolhido por
+    padrão, no fim da aba, agrupadas por medicamento do mesmo
+    jeito. Nome de tag padronizado em todas as telas: primeira
+    letra maiúscula (Impressa, Digital, Comprar, A conferir,
+    Próximo, Vence em 5d, Encerrada, Realizado, Cancelada etc.),
+    inclusive valor vindo da planilha (status, frequência).
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `5ef0caba`
+## Código de conferência do fonte: `ca19757b`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,
