@@ -2,11 +2,13 @@
 
 Assistente de medicações com planilha Google como fonte da verdade:
 lembretes por bloco de horário com confirmação registrada, estoque com
-alertas, receitas, exames, medicamento retirado no SUS e infusão de
-imunobiológico como controle de agenda. Instala do zero ou a partir do
-link de uma planilha existente já compartilhada.
+alertas, receitas, exames, medicamento retirado no SUS, infusão de
+imunobiológico como controle de agenda, cadastro de medicamentos,
+separação nas caixinhas por dia, retenção de registros e backup da
+planilha. Instala do zero ou a partir do link de uma planilha
+existente já compartilhada.
 
-Versão atual: **1.4.0** · código de conferência da tela: **9dc39835** ·
+Versão atual: **2.6.0** · código de conferência da tela: **ca19757b** ·
 esquema da planilha: **v3.1**.
 
 ## Quem cuida / quem toma
@@ -14,9 +16,11 @@ esquema da planilha: **v3.1**.
 A instalação pergunta: "Você é quem cuida ou quem toma a medicação?" e
 pede os nomes dos dois. É um parâmetro único do mesmo código:
 
-- **Quem cuida** acompanha outra pessoa: Estoque com registrar compra
-  e corrigir saldo, área Administração com ligar/desligar o serviço de
-  notificação de confirmação, dono das rotinas por padrão.
+- **Quem cuida** acompanha outra pessoa: menu Medicações com cadastro,
+  edição, desativar/reativar e excluir inativo; tela Separar para
+  distribuir nas caixinhas por dia; Estoque com registrar compra e
+  corrigir saldo; Configurações com notificação, retenção e backup;
+  dono das rotinas por padrão.
 - **Quem toma** é a dona da tela e dos dados: Estoque somente leitura,
   cadastra receitas e exames, confirma doses, pausa lembretes.
   Registro na tela fica pendente de conferência na conversa.
@@ -31,7 +35,9 @@ A tela tem código-fonte de referência em `tela/`. Instalar e atualizar
 os dois lados rodam o mesmo programa, mudando só a configuração
 (papel, nomes, IDs). O rodapé mostra versão e código de conferência
 do fonte; divergência de código entre os lados significa atualização
-incompleta.
+incompleta. O ID incremental de cada medicamento é chave interna e
+nunca é reutilizado; o nome fica travado na edição enquanto as outras
+abas referenciarem pelo nome.
 
 ## Como instalar
 
@@ -50,24 +56,30 @@ nomes, cria a planilha e cadastra os medicamentos um a um com você.
 
 Quem toma confirma cada bloco na tela; o registro vai para a aba
 Confirmações da planilha compartilhada. Do lado de quem cuida, uma
-rotina confere nos horários combinados (padrão 09:30 e 15:30): sem
-confirmação registrada, o Muse de quem cuida avisa no chat dele; com
-confirmação, silêncio. O serviço liga e desliga na área Administração
-de quem cuida. O conteúdo do aviso é escolha de quem toma.
+rotina confere nos horários combinados: sem confirmação registrada, o
+Muse de quem cuida avisa no chat dele; com confirmação, silêncio. O
+serviço liga e desliga nas Configurações de quem cuida, por bloco,
+com tempo de aviso e retorno do "ainda não" configuráveis. O conteúdo
+do aviso é escolha de quem toma.
 
-## O que o instalador faz
+## Separar nas caixinhas
 
-1. Pergunta o papel — quem cuida ou quem toma — e os nomes dos dois.
-2. Modo do zero ou dados existentes pelo link da planilha, validando
-   sem escrever nada.
-3. Pede as conexões: Google Planilhas e Drive são obrigatórios;
-   Agenda e Apple Saúde são opcionais e só entram com o seu sim.
-4. Cria a tela copiando o fonte de `tela/`, com Hoje, Estoque,
-   Receitas, Exames e Lista.
-5. Combina lembretes, confirmações e alertas, com um único dono para
-   cada rotina.
-6. Liga as rotinas por último e termina com um teste reversível e o
-   resumo de como pausar ou desfazer.
+Quem cuida separa os medicamentos por dia: vários dias de uma vez,
+hoje pré-selecionado, lista por medicamento do que tem mais horários
+para o que tem menos, checkbox por dia, semanal destacado só no dia
+dele. Marcações gravam na aba Separações com botão Salvar e
+confirmação ao sair sem salvar. Medicamento que fica com quem toma
+não entra na separação. A tela Hoje dos dois lados mostra até que dia
+há remédio separado e avisa se amanhã faltar.
+
+## Retenção e backup
+
+Nas Configurações de quem cuida: retenção configurável por tabela que
+cresce — Separações, Confirmações e Movimentos, cada uma com
+interruptor e dias; Movimentos consolida o saldo de abertura antes de
+apagar, sem mudar o estoque. Backup da planilha automático opcional
+(diário, semanal ou mensal), com dias de guarda e botão de backup
+manual; a limpeza apaga só backups automáticos vencidos.
 
 ## Princípios
 
@@ -82,6 +94,8 @@ de quem cuida. O conteúdo do aviso é escolha de quem toma.
   marca falha com motivo, nunca "em andamento" sem ninguém rodando.
 - Tela aberta nunca se atualiza sozinha; dado novo só no Atualizar ou
   após registro nela.
+- Tags com paleta única em todas as telas, cor própria por tag e nome
+  com primeira letra maiúscula.
 
 ## Estrutura
 
