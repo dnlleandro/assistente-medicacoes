@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.1.1
+# Código-fonte de referência da tela — skill 2.1.2
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -131,11 +131,17 @@ instalações. Não reescrever a tela a partir de especificação em texto.
     vigente (a mesma regra dos Avisos da tela Hoje), o bloco inteiro
     fica com fundo vermelho fraco e o aviso escrito embaixo do nome,
     nas duas telas.
+  - Paleta única de tags (2.1.2): cada tag/selo (Diária, Semanal,
+    Controlado, SUS, Fica com quem toma, Ativo/Inativo, impressa/
+    digital, 2ª via, próximo, comprar, a conferir, status de receita
+    e de exame e demais selos) tem cor própria, sem repetir, definida
+    num componente compartilhado único — a mesma cor em todas as
+    telas (Hoje, Estoque, Receitas, Exames, Medicações e Separar).
 - `server/src/config.ts` — IDs da planilha e das pastas do Drive,
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `bda912ee`
+## Código de conferência do fonte: `f2323302`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

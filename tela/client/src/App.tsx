@@ -211,18 +211,66 @@ function linkDownloadDrive(link: string): string {
   return id ? `https://drive.google.com/uc?export=download&id=${id}` : link;
 }
 
+// Paleta única de tags/selos (2.1.2): cada tag tem cor própria, sem
+// repetir, e a mesma cor em todas as telas (Hoje, Estoque, Receitas,
+// Exames, Medicações e Separar). Todo selo passa pelo componente Selo
+// com a variante daqui — nenhuma tela define cor de tag por conta
+// própria. Botões de escolha do mesmo conceito (impressa/digital,
+// receita do SUS) usam a cor da tag correspondente.
+const CORES_SELO = {
+  diaria: "bg-[#fce7f3] text-[#9d174d]",
+  semanal: "bg-[#e0f2fe] text-[#075985]",
+  controlado: "bg-[#ffedd5] text-[#9a3412]",
+  sus: "bg-[#dcfce7] text-[#166534]",
+  ficaComQuemToma: "bg-[#ede9fe] text-[#5b21b6]",
+  ativo: "bg-[#ecfccb] text-[#3f6212]",
+  inativo: "bg-[#e5e7eb] text-[#374151]",
+  impressa: "bg-[#fef3c7] text-[#92400e]",
+  digital: "bg-[#dbeafe] text-[#1e40af]",
+  segundaVia: "bg-[#fae8ff] text-[#86198f]",
+  proximo: "bg-[var(--accent)] text-[var(--on-accent)]",
+  contagemAvisos: "bg-[#fbe3e3] text-[#a33b3b]",
+  contagem: "bg-[var(--bg)] text-[var(--dim)]",
+  comprar: "bg-[#fee2e2] text-[#991b1b]",
+  aConferir: "bg-[#e7e5e4] text-[#44403c]",
+  receitaVigente: "bg-[#d1fae5] text-[#065f46]",
+  receitaAlerta: "bg-[#fecaca] text-[#7f1d1d]",
+  receitaEncerrada: "bg-[#e2e8f0] text-[#334155]",
+  exameRealizado: "bg-[#ccfbf1] text-[#115e59]",
+  exameVigente: "bg-[#cffafe] text-[#155e75]",
+  exameAlerta: "bg-[#fecdd3] text-[#881337]",
+  exameCancelado: "bg-[#f4f4f5] text-[#3f3f46]",
+  resultadoGuardado: "bg-[#99f6e4] text-[#134e4a]",
+} as const;
+
+type VarianteSelo = keyof typeof CORES_SELO;
+
+function Selo({
+  variante,
+  children,
+}: {
+  variante: VarianteSelo;
+  children: ReactNode;
+}) {
+  return (
+    <span
+      className={`rounded-full px-2 py-0.5 text-xs font-bold ${CORES_SELO[variante]}`}
+    >
+      {children}
+    </span>
+  );
+}
+
 function SeloTipoReceita({ receita }: { receita: Receita }) {
   if (!receitaRegistrada(receita)) return null;
   const tipo = tipoDaReceita(receita);
   const temArquivo = linkArquivoReceita(receita) !== null;
   return tipo === "impressa" ? (
-    <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
-      🖨️ impressa · levar na compra
-    </span>
+    <Selo variante="impressa">🖨️ impressa · levar na compra</Selo>
   ) : (
-    <span className="rounded-full bg-[#dbeafe] px-2 py-0.5 text-xs font-bold text-[#1e40af]">
+    <Selo variante="digital">
       📱 digital{temArquivo ? " · arquivo no Drive" : " · sem arquivo"}
-    </span>
+    </Selo>
   );
 }
 
@@ -312,9 +360,7 @@ function processoSusVence(
 function SeloSus({ med }: { med: Medicacao | undefined }) {
   if (!ehSus(med)) return null;
   return (
-    <span className="rounded-full bg-[#dcfce7] px-2 py-0.5 text-xs font-bold text-[#166534]">
-      🏥 SUS · receita {receitaSusTipo(med)}
-    </span>
+    <Selo variante="sus">🏥 SUS · receita {receitaSusTipo(med)}</Selo>
   );
 }
 
@@ -447,23 +493,32 @@ function avisosDeReceita(
 
 // Tags do cadastro (2.1.0/2.1.1): Controlado e SUS vêm das colunas
 // Controlado e SUS da aba Medicações (sim/não) — a mesma informação do
-// cadastro, na listagem e no Separar.
+// cadastro, na listagem e no Separar. Frequência (Diária/Semanal) e
+// Fica com quem toma também são selos únicos da paleta (2.1.2): a
+// mesma cor na listagem e no Separar, diferente de todas as outras.
 function SeloControlado({ med }: { med: Medicacao }) {
   if (med.controlado.trim().toLowerCase() !== "sim") return null;
-  return (
-    <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
-      Controlado
-    </span>
-  );
+  return <Selo variante="controlado">Controlado</Selo>;
 }
 
 function SeloTagSus({ med }: { med: Medicacao }) {
   if (!ehSus(med)) return null;
+  return <Selo variante="sus">SUS</Selo>;
+}
+
+function SeloFrequencia({ med }: { med: Medicacao }) {
+  const rotulo = rotuloFrequencia(med);
+  if (!rotulo) return null;
   return (
-    <span className="rounded-full bg-[#dcfce7] px-2 py-0.5 text-xs font-bold text-[#166534]">
-      SUS
-    </span>
+    <Selo variante={rotulo === "Semanal" ? "semanal" : "diaria"}>
+      {rotulo}
+    </Selo>
   );
+}
+
+function SeloFicaComQuemToma({ med }: { med: Medicacao }) {
+  if (!ficaComQuemToma(med)) return null;
+  return <Selo variante="ficaComQuemToma">Fica com quem toma</Selo>;
 }
 
 const VERSICULOS: { texto: string; referencia: string }[] = [
@@ -1398,9 +1453,9 @@ function Hoje({
                 >
                   <span className="font-semibold">
                     {grupo.titulo}{" "}
-                    <span className="rounded-full bg-[#fbe3e3] px-2 py-0.5 text-xs font-bold text-[#a33b3b]">
+                    <Selo variante="contagemAvisos">
                       {grupo.itens.length}
-                    </span>
+                    </Selo>
                   </span>
                   <span
                     aria-hidden="true"
@@ -1548,9 +1603,7 @@ function Hoje({
               <h2 className="flex items-baseline gap-2">
                 <span className="text-2xl font-extrabold">{bloco.horario}</span>
                 {ehProximo && (
-                  <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-xs font-bold text-[var(--on-accent)]">
-                    próximo
-                  </span>
+                  <Selo variante="proximo">próximo</Selo>
                 )}
               </h2>
               <ul className="mt-2 divide-y divide-[var(--border)]">
@@ -3214,27 +3267,13 @@ function MedicamentoItem({
     >
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-base font-extrabold">{med.medicamento}</h3>
-        <span
-          className={`rounded-full px-2 py-0.5 text-xs font-bold ${
-            ativo
-              ? "bg-[#dcfce7] text-[#166534]"
-              : "bg-[#f3f4f6] text-[#4b5563]"
-          }`}
-        >
+        <Selo variante={ativo ? "ativo" : "inativo"}>
           {ativo ? "Ativo" : med.status.trim() || "Inativo"}
-        </span>
+        </Selo>
         <SeloControlado med={med} />
         <SeloTagSus med={med} />
-        {med.frequencia.trim() && (
-          <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
-            {rotuloFrequencia(med)}
-          </span>
-        )}
-        {ficaComQuemToma(med) && (
-          <span className="rounded-full bg-[#ede9fe] px-2 py-0.5 text-xs font-bold text-[#5b21b6]">
-            Fica com quem toma
-          </span>
-        )}
+        <SeloFrequencia med={med} />
+        <SeloFicaComQuemToma med={med} />
       </div>
       {avisoReceita && (
         <p className="mt-2 text-sm font-bold text-[#a33b3b]">
@@ -3404,7 +3443,8 @@ function MedicamentosCadastrados({
             </p>
             <p>
               As tags <strong>Controlado</strong> e <strong>SUS</strong>{" "}
-              vêm do cadastro. Quando o
+              vêm do cadastro; cada tag tem uma cor própria, sem repetir,
+              e a mesma cor em todas as telas. Quando o
               medicamento está nos avisos de{" "}
               <strong>receita por vencer</strong> ou{" "}
               <strong>sem receita vigente</strong> (os mesmos Avisos da
@@ -3689,7 +3729,8 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
             </p>
             <p>
               As tags <strong>Controlado</strong> e <strong>SUS</strong>{" "}
-              vêm do cadastro. Quando o
+              vêm do cadastro; cada tag tem uma cor própria, sem repetir,
+              e a mesma cor em todas as telas. Quando o
               medicamento está nos avisos de{" "}
               <strong>receita por vencer</strong> ou{" "}
               <strong>sem receita vigente</strong> (os mesmos Avisos da
@@ -3802,11 +3843,7 @@ function SepararMedicamentos({ dados }: { dados: Snapshot }) {
                   >
                     {nomeComDose(item.med.medicamento, item.med.dose)}
                   </h3>
-                  {item.semanal && (
-                    <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
-                      Semanal
-                    </span>
-                  )}
+                  {item.semanal && <SeloFrequencia med={item.med} />}
                   <SeloControlado med={item.med} />
                   <SeloTagSus med={item.med} />
                 </div>
@@ -4630,19 +4667,13 @@ function Estoque({
                 )}
                 <div className="mt-0.5 flex flex-wrap justify-end gap-1">
                   {item.dias !== null && item.dias <= 14 && (
-                    <span className="rounded-full bg-[#fbe3e3] px-2 py-0.5 text-xs font-bold text-[#a33b3b]">
-                      comprar
-                    </span>
+                    <Selo variante="comprar">comprar</Selo>
                   )}
                   {item.dias === null && (
-                    <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
-                      a conferir
-                    </span>
+                    <Selo variante="aConferir">a conferir</Selo>
                   )}
                   {controladoPorMedicamento.get(item.medicamento.trim().toLowerCase()) && (
-                    <span className="rounded-full bg-[#ede9fe] px-2 py-0.5 text-xs font-bold text-[#5b21b6]">
-                      controlado
-                    </span>
+                    <Selo variante="controlado">Controlado</Selo>
                   )}
                   <SeloSus
                     med={cadastroPorMedicamento.get(
@@ -5173,7 +5204,7 @@ function Receitas({
                   onClick={() => setTipoReceita("impressa")}
                   className={`rounded-full py-2.5 font-bold ${
                     tipoReceita === "impressa"
-                      ? "bg-[#ffedd5] text-[#9a3412] ring-2 ring-[#9a3412]"
+                      ? "bg-[#fef3c7] text-[#92400e] ring-2 ring-[#92400e]"
                       : "bg-[var(--bg)] text-[var(--dim)]"
                   }`}
                 >
@@ -5474,16 +5505,16 @@ function Receitas({
                         1,
                       ).getTime() < venceProcesso.getTime();
                     return (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                      <Selo
+                        variante={
                           encerrada
-                            ? "bg-[var(--bg)] text-[var(--dim)]"
+                            ? "receitaEncerrada"
                             : processoVigente
-                              ? "bg-[#e2f2e7] text-[#2e7d4f]"
+                              ? "receitaVigente"
                               : r.dias === null || r.dias <= 10
-                                ? "bg-[#fbe3e3] text-[#a33b3b]"
-                                : "bg-[#e2f2e7] text-[#2e7d4f]"
-                        }`}
+                                ? "receitaAlerta"
+                                : "receitaVigente"
+                        }
                       >
                         {encerrada
                           ? "encerrada"
@@ -5496,7 +5527,7 @@ function Receitas({
                                 : r.dias === 0
                                   ? "vence hoje"
                                   : `vence em ${r.dias}d`}
-                      </span>
+                      </Selo>
                     );
                   })()}
                   <SeloSus
@@ -5504,9 +5535,7 @@ function Receitas({
                   />
                   <SeloTipoReceita receita={r} />
                   {ehSegundaVia && (
-                    <span className="rounded-full bg-[#fef3c7] px-2 py-0.5 text-xs font-bold text-[#92400e]">
-                      2ª via
-                    </span>
+                    <Selo variante="segundaVia">2ª via</Selo>
                   )}
                 </div>
                 {linkArquivo && (
@@ -5883,13 +5912,11 @@ function vencimentoExame(exame: Exame): Date | null {
 
 function SeloTipoExame({ exame }: { exame: Exame }) {
   return exame.tipo === "impressa" ? (
-    <span className="rounded-full bg-[#ffedd5] px-2 py-0.5 text-xs font-bold text-[#9a3412]">
-      🖨️ Impressa · levar o papel
-    </span>
+    <Selo variante="impressa">🖨️ Impressa · levar o papel</Selo>
   ) : (
-    <span className="rounded-full bg-[#dbeafe] px-2 py-0.5 text-xs font-bold text-[#1e40af]">
+    <Selo variante="digital">
       📱 Digital{exame.requisicaoLink ? " · arquivo no Drive" : " · sem arquivo"}
-    </span>
+    </Selo>
   );
 }
 
@@ -6096,9 +6123,7 @@ function Exames({
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg font-bold">
             {titulo}{" "}
-            <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
-              {itens.length}
-            </span>
+            <Selo variante="contagem">{itens.length}</Selo>
           </h2>
           {info}
         </div>
@@ -6160,7 +6185,7 @@ function Exames({
                   onClick={() => setTipo("impressa")}
                   className={`rounded-full py-2.5 font-bold ${
                     tipo === "impressa"
-                      ? "bg-[#ffedd5] text-[#9a3412] ring-2 ring-[#9a3412]"
+                      ? "bg-[#fef3c7] text-[#92400e] ring-2 ring-[#92400e]"
                       : "bg-[var(--bg)] text-[var(--dim)]"
                   }`}
                 >
@@ -6643,23 +6668,19 @@ function ExameItem({
 
   const badge =
     exame.status === "realizado" ? (
-      <span className="rounded-full bg-[#e2f2e7] px-2 py-0.5 text-xs font-bold text-[#2e7d4f]">
+      <Selo variante="exameRealizado">
         realizado
         {exame.dataRealizacao
           ? ` em ${formatarDataISO(exame.dataRealizacao)}`
           : ""}
-      </span>
+      </Selo>
     ) : exame.status === "cancelado" ? (
-      <span className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
-        cancelada
-      </span>
+      <Selo variante="exameCancelado">cancelada</Selo>
     ) : (
-      <span
-        className={`rounded-full px-2 py-0.5 text-xs font-bold ${
-          dias === null || dias <= 7
-            ? "bg-[#fbe3e3] text-[#a33b3b]"
-            : "bg-[#e2f2e7] text-[#2e7d4f]"
-        }`}
+      <Selo
+        variante={
+          dias === null || dias <= 7 ? "exameAlerta" : "exameVigente"
+        }
       >
         {dias === null
           ? "pendente"
@@ -6668,7 +6689,7 @@ function ExameItem({
             : dias === 0
               ? "vence hoje"
               : `vence em ${dias}d`}
-      </span>
+      </Selo>
     );
 
   const botoesArquivo = (
@@ -6770,9 +6791,7 @@ function ExameItem({
       <div className="mt-2 flex flex-wrap gap-1.5">
         <SeloTipoExame exame={exame} />
         {exame.resultadoLink && (
-          <span className="rounded-full bg-[#e2f2e7] px-2 py-0.5 text-xs font-bold text-[#2e7d4f]">
-            resultado guardado
-          </span>
+          <Selo variante="resultadoGuardado">resultado guardado</Selo>
         )}
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -6987,7 +7006,7 @@ function ExameItem({
               onClick={() => setEditTipo("impressa")}
               className={`rounded-full py-2 font-bold ${
                 editTipo === "impressa"
-                  ? "bg-[#ffedd5] text-[#9a3412] ring-2 ring-[#9a3412]"
+                  ? "bg-[#fef3c7] text-[#92400e] ring-2 ring-[#92400e]"
                   : "bg-white text-[var(--dim)]"
               }`}
             >
@@ -7902,7 +7921,10 @@ function Sobre({
             medicamento do SUS ganha a tag SUS, e quem
             está nos avisos de receita por vencer ou sem receita vigente
             (os mesmos Avisos da tela Hoje) fica com o bloco inteiro em
-            vermelho fraco e o aviso escrito embaixo do nome.
+            vermelho fraco e o aviso escrito embaixo do nome. Cada tag
+            (Diária, Semanal, Controlado, SUS, Fica com quem toma, Ativo,
+            Inativo e os demais selos) tem uma cor própria, sem repetir, e
+            a mesma cor em todas as telas.
           </p>
           <p>
             <strong>Privacidade e limites:</strong> os dados ficam na planilha compartilhada e

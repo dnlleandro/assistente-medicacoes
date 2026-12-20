@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.2 — 20/12/2026
+
+- Paleta única de tags em todas as telas, cor própria por tag.
+  Código: f2323302.
+
 ## 2.1.1 — 20/12/2026
 
 - Tag SUS na listagem e no Separar; dose não confirmada não cola no
