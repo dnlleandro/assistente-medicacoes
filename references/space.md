@@ -135,6 +135,21 @@ o mesmo nos dois lados.
 
 - A tela lê a planilha compartilhada; Atualizar relê e mostra o retrato
   novo, sem atualização automática da tela aberta.
+- Retorno de salvar (2.7.1): gravação mediada pelo agente pode levar
+  minutos para a releitura confirmar, e demora nunca é mostrada como
+  falha. O botão mostra "Salvando…" na hora; passados ~45s, "Ainda
+  confirmando… não precisa salvar de novo", continuando a esperar a
+  operação; "Salvo" só com a releitura confirmando. O estado
+  "salvando" deriva da operação pendente no servidor, então fechar e
+  reabrir a tela no meio da gravação mostra "confirmando" e não deixa
+  salvar de novo por cima. Passados 10 minutos sem confirmação, o
+  resultado é incerto: a tela diz que a gravação pode já ter
+  acontecido, orienta conferir em Atualizar e libera salvar de novo
+  (idempotente, sem duplicar nem apagar marcação); se a operação
+  concluir depois, a tela mostra "Salvo" sozinha. Só erro da operação
+  vira mensagem de erro, mantendo as marcações para tentar de novo.
+  Vale para a tela Separar; os demais salvamentos já derivavam o
+  estado da operação pendente e não tinham prazo de "falha".
 - Atualização do método segue `references/atualizacoes.md`, incluindo
   executor com sessão válida, vigia de travamento, estado persistente
   e validação de incompatibilidade de versões.

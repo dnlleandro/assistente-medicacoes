@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.7.1 — 26/12/2026
+
+- **Retorno do Salvar da tela Separar corrigido**: quando a
+  confirmação da gravação demorava, a tela dizia que não tinha
+  salvo mesmo tendo gravado, e salvar de novo só aumentava a
+  espera. Agora demora não é tratada como falha: a tela mostra
+  "Salvando…" na hora, depois de um tempo muda para "Ainda
+  confirmando… não precisa salvar de novo" e continua esperando;
+  "Salvo" só aparece com a releitura confirmando, como antes.
+- Fechar e reabrir a tela no meio de uma gravação mostra o estado
+  certo ("confirmando"), sem deixar salvar de novo por cima.
+- Se a confirmação passar de 10 minutos, a tela avisa que a
+  gravação pode já ter acontecido, orienta conferir em Atualizar
+  e libera salvar de novo sem duplicar nada. Erro de verdade
+  continua aparecendo como erro, com as marcações mantidas.
+  Código: 5b50bd34.
+
 ## 2.7.0 — 20/12/2026
 
 - **Temas na tela**: botão Temas no rodapé, ao lado do Sobre, para

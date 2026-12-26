@@ -5025,9 +5025,21 @@ function SepararMedicamentos({
   const [edicoes, setEdicoes] = useState<
     Record<string, { data: string; medicamento: string; separado: boolean }>
   >({});
-  const [salvando, setSalvando] = useState(false);
+  const [salvandoLocal, setSalvandoLocal] = useState(false);
   const [salvo, setSalvo] = useState(false);
   const [erroGravacao, setErroGravacao] = useState<string | null>(null);
+  // Retorno do Salvar (2.7.1): a gravação é mediada pelo agente e a
+  // confirmação (releitura da planilha) pode demorar minutos. Demora
+  // NÃO é falha: passados ~45s a tela diz "ainda confirmando — não
+  // precisa salvar de novo" e continua esperando a operação; só um
+  // erro da operação vira mensagem de erro. Se a confirmação passar
+  // de 10 minutos, o resultado é incerto (pode já ter gravado): a
+  // tela diz isso, orienta conferir em Atualizar e libera salvar de
+  // novo, que é idempotente (mesmo par dia+medicamento, sem duplicar
+  // nem apagar marcação). Nunca afirmar "não foi salvo" sem o erro.
+  const [demorando, setDemorando] = useState(false);
+  const [avisoIncerto, setAvisoIncerto] = useState<string | null>(null);
+  const [esperaEncerrada, setEsperaEncerrada] = useState(false);
   // Operação de gravação aguardando a releitura confirmar.
   const [operacaoSalvandoId, setOperacaoSalvandoId] = useState<number | null>(
     null,
@@ -5037,7 +5049,8 @@ function SepararMedicamentos({
   >([]);
   const resolverSalvarRef = useRef<((ok: boolean) => void) | null>(null);
   const promessaSalvarRef = useRef<Promise<boolean> | null>(null);
-  const limiteSalvarRef = useRef<number | undefined>(undefined);
+  const timersSalvarRef = useRef<number[]>([]);
+  const operacaoAdotadaRef = useRef<number | null>(null);
 
   // O que difere da planilha é o que falta salvar (marcar e desmarcar
   // de volta ao estado da planilha não conta como alteração).
@@ -5050,9 +5063,61 @@ function SepararMedicamentos({
   );
   const temNaoSalvas = pendentes.length > 0;
 
+  // Operação de separação ainda pendente no servidor — inclusive uma
+  // começada antes de fechar a tela. O estado "salvando" deriva dela
+  // (como nas Configurações), então reabrir a tela no meio da
+  // gravação mostra "confirmando" em vez de parecer que nada foi
+  // enviado, e o Salvar não cria uma segunda gravação igual.
+  const operacaoPendente = operacoes.find(
+    (op) => op.tipo === "separacao-medicamento" && op.status === "pendente",
+  );
+  const salvando =
+    (salvandoLocal || Boolean(operacaoPendente)) && !esperaEncerrada;
+
+  const limparTimersSalvar = () => {
+    for (const timer of timersSalvarRef.current) {
+      window.clearTimeout(timer);
+    }
+    timersSalvarRef.current = [];
+  };
+
+  // Arma os avisos de demora a partir do clique (ou da idade da
+  // operação adotada ao reabrir): 45s vira "ainda confirmando"; 10
+  // minutos sem confirmação vira resultado incerto — destrava a tela
+  // sem afirmar falha, mantendo a operação acompanhada para, se ela
+  // concluir depois, a tela mostrar "Salvo" sozinha.
+  const armarAvisosDemora = (idadeMs = 0) => {
+    limparTimersSalvar();
+    if (idadeMs >= 45 * 1000) setDemorando(true);
+    else {
+      timersSalvarRef.current.push(
+        window.setTimeout(() => setDemorando(true), 45 * 1000 - idadeMs),
+      );
+    }
+    const encerrarEspera = () => {
+      setEsperaEncerrada(true);
+      setSalvandoLocal(false);
+      setAvisoIncerto(
+        "A confirmação está demorando mais que o normal. A gravação pode já ter acontecido na planilha — toque em Atualizar para conferir. Se as marcações não aparecerem, toque em Salvar de novo: salvar de novo não duplica nada.",
+      );
+      promessaSalvarRef.current = null;
+      resolverSalvarRef.current?.(false);
+      resolverSalvarRef.current = null;
+    };
+    if (idadeMs >= 10 * 60 * 1000) encerrarEspera();
+    else {
+      timersSalvarRef.current.push(
+        window.setTimeout(encerrarEspera, 10 * 60 * 1000 - idadeMs),
+      );
+    }
+  };
+
   const encerrarSalvar = (ok: boolean, erro?: string) => {
-    window.clearTimeout(limiteSalvarRef.current);
-    setSalvando(false);
+    limparTimersSalvar();
+    setSalvandoLocal(false);
+    setDemorando(false);
+    setEsperaEncerrada(false);
+    if (ok) setAvisoIncerto(null);
     setOperacaoSalvandoId(null);
     promessaSalvarRef.current = null;
     if (erro) setErroGravacao(erro);
@@ -5068,17 +5133,10 @@ function SepararMedicamentos({
     onSuccess: (resultado) => {
       // Gravando na planilha pelo agente: só conclui quando a
       // releitura confirmar (operação concluída, efeito abaixo).
+      // Sem prazo de "falha" no cliente: demora vira aviso de
+      // "ainda confirmando" (armarAvisosDemora, no clique).
       setOperacaoSalvandoId(resultado.operacaoId);
       acompanharOperacao();
-      // Sem confirmação em 3 minutos, destrava a tela mantendo as
-      // marcações: salvar de novo é seguro (mesmo registro).
-      window.clearTimeout(limiteSalvarRef.current);
-      limiteSalvarRef.current = window.setTimeout(() => {
-        encerrarSalvar(
-          false,
-          "A confirmação da gravação não chegou. As marcações continuam aqui; toque em Salvar para tentar de novo.",
-        );
-      }, 3 * 60 * 1000);
     },
     onError: (erro) => {
       encerrarSalvar(
@@ -5121,17 +5179,56 @@ function SepararMedicamentos({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [operacoes, operacaoSalvandoId]);
 
+  // Reabrir a tela com uma gravação ainda pendente: adota a operação
+  // (acompanha até concluir/errar e resolve a promessa de quem
+  // espera), em vez de mostrar as marcações como não salvas e deixar
+  // salvar de novo por cima. Os avisos de demora contam da criação
+  // da operação, não da reabertura.
+  useEffect(() => {
+    if (!operacaoPendente || operacaoSalvandoId !== null) return;
+    if (esperaEncerrada) return;
+    setOperacaoSalvandoId(operacaoPendente.id);
+    if (operacaoAdotadaRef.current !== operacaoPendente.id) {
+      operacaoAdotadaRef.current = operacaoPendente.id;
+      acompanharOperacao();
+      const idadeMs =
+        Date.now() - new Date(operacaoPendente.createdAt).getTime();
+      armarAvisosDemora(Math.max(0, idadeMs));
+    }
+    if (!promessaSalvarRef.current) {
+      promessaSalvarRef.current = new Promise<boolean>((resolve) => {
+        resolverSalvarRef.current = resolve;
+      });
+    }
+    // acompanharOperacao/armarAvisosDemora são estáveis o bastante.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [operacaoPendente, operacaoSalvandoId, esperaEncerrada]);
+
   const salvar = (): Promise<boolean> => {
     if (promessaSalvarRef.current) return promessaSalvarRef.current;
+    // Já há gravação pendente: espera a que está andando em vez de
+    // criar outra igual (o clique repetido era parte do defeito).
+    if (operacaoPendente && !esperaEncerrada) {
+      setOperacaoSalvandoId(operacaoPendente.id);
+      const promessa = new Promise<boolean>((resolve) => {
+        resolverSalvarRef.current = resolve;
+      });
+      promessaSalvarRef.current = promessa;
+      return promessa;
+    }
     if (pendentes.length === 0) return Promise.resolve(true);
-    setSalvando(true);
+    setSalvandoLocal(true);
     setSalvo(false);
     setErroGravacao(null);
+    setAvisoIncerto(null);
+    setDemorando(false);
+    setEsperaEncerrada(false);
     enviadasRef.current = pendentes;
     const promessa = new Promise<boolean>((resolve) => {
       resolverSalvarRef.current = resolve;
     });
     promessaSalvarRef.current = promessa;
+    armarAvisosDemora();
     gravar.mutate(pendentes);
     return promessa;
   };
@@ -5140,6 +5237,7 @@ function SepararMedicamentos({
     setEdicoes({});
     setSalvo(false);
     setErroGravacao(null);
+    setAvisoIncerto(null);
   };
 
   // Expõe o controle para o App confirmar a saída da tela.
@@ -5381,10 +5479,17 @@ function SepararMedicamentos({
         </p>
         {salvando && (
           <p className="mt-2 text-sm font-semibold text-[var(--dim)]" aria-live="polite">
-            ⏳ Salvando as marcações na planilha…
+            {demorando
+              ? "⏳ Ainda confirmando na planilha… pode levar um pouco. Não precisa salvar de novo — as marcações já foram enviadas."
+              : "⏳ Salvando as marcações na planilha…"}
           </p>
         )}
-        {!salvando && temNaoSalvas && !erroGravacao && (
+        {!salvando && avisoIncerto && (
+          <p className="mt-2 text-sm font-bold text-[var(--alerta-text)]" aria-live="polite">
+            ⚠️ {avisoIncerto}
+          </p>
+        )}
+        {!salvando && temNaoSalvas && !erroGravacao && !avisoIncerto && (
           <p className="mt-2 text-sm font-bold text-[var(--alerta-text)]" aria-live="polite">
             ⚠️ {pendentes.length} alteraç{pendentes.length === 1 ? "ão" : "ões"}{" "}
             não salva{pendentes.length === 1 ? "" : "s"} — toque em Salvar
@@ -5573,7 +5678,15 @@ function SepararMedicamentos({
       <div className="sticky bottom-safe-offset-4 z-10 flex items-center justify-between gap-3 rounded-[var(--radius)] bg-[var(--surface)] p-3 shadow-lg ring-1 ring-[var(--border)]">
         <p className="min-w-0 text-sm font-bold" aria-live="polite">
           {salvando ? (
-            <span className="text-[var(--dim)]">⏳ Salvando na planilha…</span>
+            <span className="text-[var(--dim)]">
+              {demorando
+                ? "⏳ Ainda confirmando… não precisa salvar de novo"
+                : "⏳ Salvando na planilha…"}
+            </span>
+          ) : avisoIncerto ? (
+            <span className="text-[var(--alerta-text)]">
+              ⚠️ Confirmação pendente — confira em Atualizar
+            </span>
           ) : temNaoSalvas ? (
             <span className="text-[var(--alerta-text)]">
               ⚠️ {pendentes.length} alteraç{pendentes.length === 1 ? "ão" : "ões"}{" "}
@@ -5591,7 +5704,7 @@ function SepararMedicamentos({
           onClick={() => void salvar()}
           className="shrink-0 rounded-full bg-[var(--accent-strong)] px-6 py-2.5 font-bold text-[var(--on-strong)] disabled:opacity-40"
         >
-          {salvando ? "Salvando…" : "Salvar"}
+          {salvando ? (demorando ? "Confirmando…" : "Salvando…") : "Salvar"}
         </button>
       </div>
     </div>

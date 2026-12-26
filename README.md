@@ -8,7 +8,7 @@ separação nas caixinhas por dia, retenção de registros e backup da
 planilha. Instala do zero ou a partir do link de uma planilha
 existente já compartilhada.
 
-Versão atual: **2.7.0** · código de conferência da tela: **f8a73f78** ·
+Versão atual: **2.7.1** · código de conferência da tela: **5b50bd34** ·
 esquema da planilha: **v3.1**.
 
 ## Quem cuida / quem toma

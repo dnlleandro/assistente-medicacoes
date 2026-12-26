@@ -1,4 +1,4 @@
-# Código-fonte de referência da tela — skill 2.7.0
+# Código-fonte de referência da tela — skill 2.7.1
 
 Fonte único dos dois lados (opção A): quem cuida e quem toma copiam
 estes arquivos exatamente como estão; **só a configuração muda** entre
@@ -285,7 +285,20 @@ instalações. Não reescrever a tela a partir de especificação em texto.
   repositório da skill e slug do Space. Preencher os `PREENCHER_*`.
 - `space.json` — nome e slug do Space desta instalação.
 
-## Código de conferência do fonte: `f8a73f78`
+  - Retorno do Salvar da tela Separar (2.7.1): a gravação é mediada
+    pelo agente e a confirmação (releitura) pode demorar minutos;
+    demora nunca é mostrada como falha. "Salvando…" na hora, depois
+    de ~45s "Ainda confirmando… não precisa salvar de novo"
+    continuando a esperar a operação, "Salvo" só com a releitura
+    confirmando. O estado deriva da operação pendente no servidor:
+    reabrir a tela no meio da gravação mostra "confirmando" e o
+    Salvar não cria segunda gravação igual. Passados 10 minutos sem
+    confirmação, resultado incerto: a tela diz que a gravação pode
+    já ter acontecido, orienta conferir em Atualizar e libera
+    salvar de novo (idempotente); conclusão tardia mostra "Salvo"
+    sozinha. Só erro da operação é mensagem de erro.
+
+## Código de conferência do fonte: `5b50bd34`
 
 Aparece no rodapé ao lado da versão. É os 8 primeiros hexadecimais do
 SHA-256 dos arquivos de código (sem os dois arquivos de configuração,

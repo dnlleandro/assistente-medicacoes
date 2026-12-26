@@ -32,9 +32,9 @@
 // versão. O cálculo está documentado no manifesto da exportação.
 export const CONFIG_PUBLICA = {
   papel: "quem-cuida" as "quem-cuida" | "quem-toma",
-  versao: "2.7.0",
-  dataVersao: "20/12/2026",
-  codigoFonte: "f8a73f78",
+  versao: "2.7.1",
+  dataVersao: "26/12/2026",
+  codigoFonte: "5b50bd34",
   titulo: "Medicações",
   // Nome da planilha Google compartilhada (fonte da verdade), como ela
   // se chama no Drive — separado do título da tela, que é genérico.
